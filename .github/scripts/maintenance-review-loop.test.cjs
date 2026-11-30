@@ -106,7 +106,7 @@ for (const mutation of [
 function fakeApi(data, changeHead = false) {
   const writes = [];
   let reads = 0;
-  const api = (endpoint, payload) => {
+  const api = (endpoint, payload, method) => {
     if (endpoint === 'user') return { login: data.actor };
     if (endpoint === 'graphql') return { data: { repository: { pullRequest: {
       reviewThreads: { pageInfo: { hasNextPage: false }, nodes: data.threads.map(thread =>
@@ -119,6 +119,7 @@ function fakeApi(data, changeHead = false) {
     if (endpoint.includes('/comments?')) return data.comments;
     if (endpoint.endsWith('/comments')) { writes.push(payload); return { id: 7 }; }
     if (endpoint.endsWith('/pulls/3')) {
+      if (method === 'PATCH') { writes.push({ endpoint, payload, method }); return data.pr; }
       reads++;
       return changeHead && reads > 1 ? { ...data.pr, head: { ...data.pr.head, sha: 'b'.repeat(40) } } : data.pr;
     }
@@ -187,4 +188,34 @@ test('approval checks use only the latest current-head run and block action-requ
   assert.equal(decide(data).state, 'REPAIR');
   data.checks[0].conclusion = 'action_required';
   assert.equal(decide(data).state, 'BLOCKED');
+});
+
+test('completed agent description keeps its content and opt-in while removing only the platform suffix', () => {
+  const data = fixture();
+  data.threads = [];
+  const description = `Agent-authored changes and evidence.\n\n${optIn}`;
+  data.pr.body = `${description}\n\n<!-- START COPILOT CODING AGENT SUFFIX -->\nOriginal prompt`;
+  const { api, writes } = fakeApi(data);
+  assert.equal(reconcile(api, 3, true).state, 'REVIEWED');
+  assert.deepEqual(writes, [{ endpoint: `repos/${repository}/pulls/3`, method: 'PATCH', payload: { body: description } }]);
+});
+
+test('presentation cleanup never mutates an active task or a dry observation', () => {
+  const data = fixture();
+  data.pr.body = `Changes\n${optIn}\n<!-- START COPILOT CODING AGENT SUFFIX -->\nPrompt`;
+  let mock = fakeApi(data);
+  reconcile(mock.api, 3);
+  assert.equal(mock.writes.length, 0);
+  data.tasks.push({ state: 'in_progress', artifacts: [{ type: 'pull', data: { id: data.pr.id } }] });
+  mock = fakeApi(data);
+  assert.equal(reconcile(mock.api, 3, true).state, 'WAIT');
+  assert.equal(mock.writes.length, 0);
+});
+
+test('changed head prevents a stale description cleanup', () => {
+  const data = fixture();
+  data.pr.body = `Changes\n${optIn}\n<!-- START COPILOT CODING AGENT SUFFIX -->\nPrompt`;
+  const { api, writes } = fakeApi(data, true);
+  assert.equal(reconcile(api, 3, true).state, 'WAIT');
+  assert.equal(writes.length, 0);
 });

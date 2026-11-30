@@ -81,9 +81,9 @@ function decide({ pr, checks, reviews, threads, comments, tasks, actor, runs = [
 }
 
 function client(executable = 'gh') {
-  return (endpoint, payload) => {
+  return (endpoint, payload, method = 'POST') => {
     const args = ['api', endpoint];
-    if (payload) args.push('--method', 'POST', '--input', '-');
+    if (payload) args.push('--method', method, '--input', '-');
     return JSON.parse(execFileSync(executable, args, {
       input: payload ? JSON.stringify(payload) : undefined, encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024, stdio: ['pipe', 'pipe', 'inherit']
@@ -141,6 +141,18 @@ function snapshot(api, number) {
 function reconcile(api, number, publish = false) {
   const state = snapshot(api, number);
   const decision = decide(state);
+  const suffix = '<!-- START COPILOT CODING AGENT SUFFIX -->';
+  const description = state.pr.body?.split(suffix)[0].trimEnd();
+  if (publish && ['REPAIR', 'REVIEWED', 'BLOCKED'].includes(decision.state) && state.pr.changed_files > 0 &&
+      state.pr.body.includes(suffix) && description.includes(optIn) && description !== optIn) {
+    const fresh = snapshot(api, number);
+    const confirmed = decide(fresh);
+    if (!['REPAIR', 'REVIEWED', 'BLOCKED'].includes(confirmed.state) ||
+        fresh.pr.head.sha !== state.pr.head.sha || fresh.pr.body !== state.pr.body) {
+      return { state: 'WAIT', reason: 'Candidate or description changed during presentation cleanup' };
+    }
+    api(`repos/${repository}/pulls/${number}`, { body: description }, 'PATCH');
+  }
   if (decision.state === 'REPAIR' && publish) {
     const fresh = snapshot(api, number);
     const confirmed = decide(fresh);
