@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { decide, reconcile, repository, optIn } = require('./maintenance-review-loop.cjs');
+const { client, decide, reconcile, repository, optIn } = require('./maintenance-review-loop.cjs');
 const head = 'a'.repeat(40);
 const reviewer = 'copilot-pull-request-reviewer[bot]';
 const implementer = 'copilot-swe-agent[bot]';
@@ -115,6 +115,7 @@ function fakeApi(data, changeHead = false) {
     if (endpoint.includes('/check-runs')) return { total_count: data.checks.length, check_runs: data.checks };
     if (endpoint.includes('/actions/runs?')) return { total_count: data.runs.length, workflow_runs: data.runs };
     if (endpoint.startsWith('agents/')) return { tasks: data.tasks };
+    if (endpoint.endsWith('/rerun-failed-jobs')) { writes.push({ endpoint, payload }); return null; }
     if (endpoint.includes('/reviews?')) return data.reviews;
     if (endpoint.includes('/comments?')) return data.comments;
     if (endpoint.endsWith('/comments')) { writes.push(payload); return { id: 7 }; }
@@ -182,7 +183,7 @@ test('approval checks use only the latest current-head run and block action-requ
   const data = fixture();
   data.runs = [
     { id: 1, name: 'Maintenance validation', head_sha: head, conclusion: 'action_required' },
-    { id: 2, name: 'Maintenance validation', head_sha: head, conclusion: 'success' },
+    { id: 2, name: 'Maintenance validation', head_sha: head, status: 'completed', conclusion: 'success' },
     { id: 3, name: 'Maintenance validation', head_sha: 'b'.repeat(40), conclusion: 'action_required' }
   ];
   assert.equal(decide(data).state, 'REPAIR');
@@ -217,5 +218,86 @@ test('changed head prevents a stale description cleanup', () => {
   data.pr.body = `Changes\n${optIn}\n<!-- START COPILOT CODING AGENT SUFFIX -->\nPrompt`;
   const { api, writes } = fakeApi(data, true);
   assert.equal(reconcile(api, 3, true).state, 'WAIT');
+  assert.equal(writes.length, 0);
+});
+
+function failedRun(data, attempt = 1) {
+  data.checks[0].conclusion = 'failure';
+  data.runs = [{ id: 456, name: 'Maintenance validation', head_sha: head,
+    status: 'completed', conclusion: 'failure', run_attempt: attempt }];
+  return data;
+}
+
+test('CI retry count persists in GitHub and hands exhausted failures to agent repair', () => {
+  for (const conclusion of ['failure', 'timed_out', 'startup_failure']) {
+    const data = failedRun(fixture());
+    data.runs[0].conclusion = conclusion;
+    assert.deepEqual(decide(data), { state: 'RETRY_CI', head, run: 456, attempt: 2, limit: 3 });
+    data.runs[0].run_attempt = 2;
+    assert.equal(decide(data).attempt, 3);
+    data.runs[0].run_attempt = 3;
+    assert.equal(decide(data).state, 'REPAIR');
+  }
+});
+
+test('CI retries never apply to approval, pending, cancelled, stale or unrelated runs', () => {
+  const data = failedRun(fixture());
+  data.runs[0].conclusion = 'action_required';
+  assert.equal(decide(data).state, 'BLOCKED');
+  data.runs[0].status = 'in_progress';
+  data.runs[0].conclusion = null;
+  assert.equal(decide(data).state, 'WAIT');
+  data.runs[0].status = 'completed';
+  data.runs[0].conclusion = 'cancelled';
+  assert.equal(decide(data).state, 'BLOCKED');
+  data.runs[0].conclusion = 'failure';
+  data.runs[0].head_sha = 'b'.repeat(40);
+  assert.equal(decide(data).state, 'REPAIR');
+  data.runs[0].head_sha = head;
+  data.runs[0].name = 'Unrelated workflow';
+  assert.equal(decide(data).state, 'REPAIR');
+});
+
+test('missing CI retry count and exhausted unstarted jobs block instead of looping', () => {
+  const data = failedRun(fixture());
+  delete data.runs[0].run_attempt;
+  assert.equal(decide(data).state, 'BLOCKED');
+  data.runs[0].run_attempt = 3;
+  data.checks = [];
+  assert.equal(decide(data).state, 'BLOCKED');
+});
+
+test('retry dispatch targets only failed jobs once per run attempt and dry observation never writes', () => {
+  const { api, writes } = fakeApi(failedRun(fixture()));
+  const pending = new Set();
+  assert.equal(reconcile(api, 3).state, 'RETRY_CI');
+  assert.equal(writes.length, 0);
+  assert.equal(reconcile(api, 3, true, pending).state, 'RETRIED_CI');
+  assert.deepEqual(writes, [{ endpoint: `repos/${repository}/actions/runs/456/rerun-failed-jobs`, payload: {} }]);
+  assert.equal(reconcile(api, 3, true, pending).state, 'WAIT');
+  assert.equal(writes.length, 1);
+});
+
+test('changed head prevents stale CI retry dispatch', () => {
+  const { api, writes } = fakeApi(failedRun(fixture()), true);
+  assert.equal(reconcile(api, 3, true).state, 'WAIT');
+  assert.equal(writes.length, 0);
+});
+
+test('GitHub client accepts an empty successful rerun response', () => {
+  const api = client('gh', (executable, args, options) => {
+    assert.equal(executable, 'gh');
+    assert.deepEqual(args, ['api', 'example/rerun-failed-jobs', '--method', 'POST', '--input', '-']);
+    assert.equal(options.input, '{}');
+    return '';
+  });
+  assert.equal(api('example/rerun-failed-jobs', {}), null);
+});
+
+test('cancelled required checks do not trigger agent repair', () => {
+  const data = fixture();
+  data.checks[0].conclusion = 'cancelled';
+  const { api, writes } = fakeApi(data);
+  assert.equal(reconcile(api, 3, true).state, 'BLOCKED');
   assert.equal(writes.length, 0);
 });

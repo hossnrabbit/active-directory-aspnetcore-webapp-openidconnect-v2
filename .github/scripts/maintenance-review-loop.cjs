@@ -7,6 +7,7 @@ const optIn = '<!-- maintenance-autonomy:v1 -->';
 const reviewer = 'copilot-pull-request-reviewer[bot]';
 const implementer = 'copilot-swe-agent[bot]';
 const requiredChecks = ['validate-harness', 'build-retained-applications'];
+const maxCiAttempts = 3;
 const marker = /<!-- maintenance-repair:v1 head=([a-f0-9]{40}) cycle=([1-3]) -->/;
 const isBot = (login, expected) => login === expected || login === expected.replace(/\[bot\]$/, '');
 
@@ -35,12 +36,31 @@ function decide({ pr, checks, reviews, threads, comments, tasks, actor, runs = [
   if (validation?.conclusion === 'action_required') {
     return { state: 'BLOCKED', reason: 'Required CI awaits human workflow execution approval', url: validation.html_url };
   }
+  if (validation?.conclusion === 'cancelled') {
+    return { state: 'BLOCKED', reason: 'CI was cancelled; automation will not restart it' };
+  }
+  if (validation && validation.status !== 'completed') {
+    return { state: 'WAIT', reason: 'Current-head CI execution is pending' };
+  }
+  const retryable = validation && ['failure', 'timed_out', 'startup_failure'].includes(validation.conclusion);
+  if (retryable) {
+    if (!Number.isSafeInteger(validation.id) || !Number.isSafeInteger(validation.run_attempt) || validation.run_attempt < 1) {
+      return { state: 'BLOCKED', reason: 'Cannot verify the persisted CI retry count' };
+    }
+    if (validation.run_attempt < maxCiAttempts) {
+      return { state: 'RETRY_CI', head, run: validation.id, attempt: validation.run_attempt + 1, limit: maxCiAttempts };
+    }
+  }
   const gates = requiredChecks.map(name => checks.filter(check => check.name === name)
     .sort((left, right) => right.id - left.id)[0]);
   if (gates.some(check => check?.conclusion === 'action_required')) {
     return { state: 'BLOCKED', reason: 'Required CI awaits human workflow execution approval' };
   }
+  if (gates.some(check => check?.conclusion === 'cancelled')) {
+    return { state: 'BLOCKED', reason: 'Required CI was cancelled; automation will not restart it' };
+  }
   if (gates.some(check => !check || check.status !== 'completed')) {
+    if (retryable) return { state: 'BLOCKED', reason: 'CI retry limit reached without completed required jobs' };
     return { state: 'WAIT', reason: 'Required checks pending or awaiting human execution approval' };
   }
   const failed = gates.filter(check => check.conclusion !== 'success').map(check => check.name);
@@ -80,14 +100,15 @@ function decide({ pr, checks, reviews, threads, comments, tasks, actor, runs = [
   ].join('\n\n') };
 }
 
-function client(executable = 'gh') {
+function client(executable = 'gh', execute = execFileSync) {
   return (endpoint, payload, method = 'POST') => {
     const args = ['api', endpoint];
     if (payload) args.push('--method', method, '--input', '-');
-    return JSON.parse(execFileSync(executable, args, {
+    const result = execute(executable, args, {
       input: payload ? JSON.stringify(payload) : undefined, encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024, stdio: ['pipe', 'pipe', 'inherit']
-    }));
+    });
+    return result.trim() ? JSON.parse(result) : null;
   };
 }
 
@@ -138,9 +159,22 @@ function snapshot(api, number) {
     comments: pages(api, `${prefix}/issues/${number}/comments`), actor: api('user').login };
 }
 
-function reconcile(api, number, publish = false) {
+function reconcile(api, number, publish = false, pendingRetries = new Set()) {
   const state = snapshot(api, number);
   const decision = decide(state);
+  if (decision.state === 'RETRY_CI' && publish) {
+    const key = `${decision.run}:${decision.attempt}`;
+    if (pendingRetries.has(key)) return { state: 'WAIT', reason: 'CI retry already requested; awaiting workflow event' };
+    const fresh = snapshot(api, number);
+    const confirmed = decide(fresh);
+    if (confirmed.state !== 'RETRY_CI' || confirmed.head !== decision.head ||
+        confirmed.run !== decision.run || confirmed.attempt !== decision.attempt) {
+      return { state: 'WAIT', reason: 'Candidate or CI attempt changed during retry dispatch' };
+    }
+    api(`repos/${repository}/actions/runs/${decision.run}/rerun-failed-jobs`, {});
+    pendingRetries.add(key);
+    return { ...decision, state: 'RETRIED_CI' };
+  }
   const suffix = '<!-- START COPILOT CODING AGENT SUFFIX -->';
   const description = state.pr.body?.split(suffix)[0].trimEnd();
   if (publish && ['REPAIR', 'REVIEWED', 'BLOCKED'].includes(decision.state) && state.pr.changed_files > 0 &&
@@ -176,10 +210,11 @@ function watch(number, executable = 'gh') {
   let last = '';
   const followed = new Set();
   const followers = new Set();
+  const pendingRetries = new Set();
   const inspect = () => {
     queue = queue.then(() => {
       if (done) return;
-      const decision = reconcile(api, number, true);
+      const decision = reconcile(api, number, true, pendingRetries);
       const output = JSON.stringify(decision);
       if (output !== last) console.log(output);
       last = output;
@@ -215,7 +250,7 @@ function watch(number, executable = 'gh') {
         for (const follower of followers) follower.kill();
         listener.kill();
       }
-      if (decision.state === 'DISPATCHED') inspect();
+      if (['DISPATCHED', 'RETRIED_CI'].includes(decision.state)) inspect();
     }).catch(error => {
       done = true;
       process.exitCode = 1;
@@ -242,7 +277,7 @@ function watch(number, executable = 'gh') {
   });
 }
 
-module.exports = { decide, reconcile, snapshot, optIn, repository, watch };
+module.exports = { client, decide, reconcile, snapshot, optIn, repository, watch };
 if (require.main === module) {
   const [number, mode] = process.argv.slice(2);
   if (!/^[1-9][0-9]*$/.test(number || '') || !['--watch', '--check', '--once'].includes(mode)) {
