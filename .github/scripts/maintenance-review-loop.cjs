@@ -10,7 +10,7 @@ const requiredChecks = ['validate-harness', 'build-retained-applications'];
 const marker = /<!-- maintenance-repair:v1 head=([a-f0-9]{40}) cycle=([1-3]) -->/;
 const isBot = (login, expected) => login === expected || login === expected.replace(/\[bot\]$/, '');
 
-function decide({ pr, checks, reviews, threads, comments, tasks, actor }) {
+function decide({ pr, checks, reviews, threads, comments, tasks, actor, runs = [] }) {
   const assignedImplementer = tasks.some(task => task.custom_agent?.id === 'sample-implementer' &&
     task.artifacts?.some(artifact => artifact.type === 'pull' && artifact.data.id === pr.id));
   if (pr.base.repo.full_name !== repository || pr.base.ref !== baseBranch ||
@@ -30,8 +30,16 @@ function decide({ pr, checks, reviews, threads, comments, tasks, actor }) {
     !['completed', 'failed', 'timed_out', 'cancelled'].includes(task.state));
   if (active) return { state: 'WAIT', reason: 'Agent session still active', task: active.id };
   if (pr.changed_files === 0) return { state: 'BLOCKED', reason: 'Empty PR is not a dependency upgrade' };
+  const validation = runs.filter(run => run.name === 'Maintenance validation' && run.head_sha === head)
+    .sort((left, right) => right.id - left.id)[0];
+  if (validation?.conclusion === 'action_required') {
+    return { state: 'BLOCKED', reason: 'Required CI awaits human workflow execution approval', url: validation.html_url };
+  }
   const gates = requiredChecks.map(name => checks.filter(check => check.name === name)
     .sort((left, right) => right.id - left.id)[0]);
+  if (gates.some(check => check?.conclusion === 'action_required')) {
+    return { state: 'BLOCKED', reason: 'Required CI awaits human workflow execution approval' };
+  }
   if (gates.some(check => !check || check.status !== 'completed')) {
     return { state: 'WAIT', reason: 'Required checks pending or awaiting human execution approval' };
   }
@@ -99,6 +107,10 @@ function snapshot(api, number) {
   const pr = api(`${prefix}/pulls/${number}`);
   const checks = api(`${prefix}/commits/${pr.head.sha}/check-runs?per_page=100`);
   if (checks.total_count > 100) throw new Error('BLOCKED: check-run response truncated.');
+  const runs = api(`${prefix}/actions/runs?head_sha=${pr.head.sha}&event=pull_request&per_page=100`);
+  if (!Array.isArray(runs.workflow_runs) || runs.total_count > 100) {
+    throw new Error('BLOCKED: workflow-run response missing or truncated.');
+  }
   const result = api('graphql', { query: `query {
     repository(owner: "hossnrabbit", name: "active-directory-aspnetcore-webapp-openidconnect-v2") {
       pullRequest(number: ${number}) {
@@ -121,7 +133,7 @@ function snapshot(api, number) {
   if (!Array.isArray(tasks.tasks) || tasks.tasks.length >= 100) {
     throw new Error('BLOCKED: task response missing or potentially truncated.');
   }
-  return { pr, checks: checks.check_runs, threads: threads.nodes, tasks: tasks.tasks,
+  return { pr, checks: checks.check_runs, runs: runs.workflow_runs, threads: threads.nodes, tasks: tasks.tasks,
     reviews: pages(api, `${prefix}/pulls/${number}/reviews`),
     comments: pages(api, `${prefix}/issues/${number}/comments`), actor: api('user').login };
 }

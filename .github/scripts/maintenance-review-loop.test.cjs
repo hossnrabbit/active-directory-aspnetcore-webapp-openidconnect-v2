@@ -9,7 +9,7 @@ function fixture() {
   return { pr: { id: 123, state: 'open', merged: false, changed_files: 13, body: optIn,
     user: { login: implementer }, base: { ref: 'test/idweb-harness-e2e', repo: { full_name: repository } },
     head: { sha: head, ref: 'copilot/test-upgrade', repo: { full_name: repository } } },
-  actor: 'hossnrabbit', tasks: [], comments: [],
+  actor: 'hossnrabbit', tasks: [], comments: [], runs: [],
   checks: ['validate-harness', 'build-retained-applications'].map((name, index) =>
     ({ name, id: index + 1, status: 'completed', conclusion: 'success' })),
   reviews: [{ id: 1, user: { login: reviewer }, commit_id: head, state: 'COMMENTED' }],
@@ -113,6 +113,7 @@ function fakeApi(data, changeHead = false) {
         ({ ...thread, comments: { ...thread.comments, pageInfo: { hasNextPage: false } } })) }
     } } } };
     if (endpoint.includes('/check-runs')) return { total_count: data.checks.length, check_runs: data.checks };
+    if (endpoint.includes('/actions/runs?')) return { total_count: data.runs.length, workflow_runs: data.runs };
     if (endpoint.startsWith('agents/')) return { tasks: data.tasks };
     if (endpoint.includes('/reviews?')) return data.reviews;
     if (endpoint.includes('/comments?')) return data.comments;
@@ -159,4 +160,31 @@ test('CLI-created owner PR requires a task record bound to the approved custom a
   assert.equal(decide(data).state, 'REPAIR');
   data.tasks[0].custom_agent.id = 'different-agent';
   assert.throws(() => decide(data), /BLOCKED/);
+});
+
+test('human workflow approval blocks without dispatch after the active agent finishes', () => {
+  const data = fixture();
+  data.checks = [];
+  data.runs.push({ id: 1, name: 'Maintenance validation', head_sha: head,
+    conclusion: 'action_required', html_url: 'https://github.com/example/run' });
+  data.tasks.push({ id: 'active', state: 'in_progress', artifacts: [{ type: 'pull', data: { id: data.pr.id } }] });
+  assert.equal(decide(data).state, 'WAIT');
+  data.tasks[0].state = 'completed';
+  const { api, writes } = fakeApi(data);
+  const result = reconcile(api, 3, true);
+  assert.equal(result.state, 'BLOCKED');
+  assert.match(result.reason, /human workflow execution approval/);
+  assert.equal(writes.length, 0);
+});
+
+test('approval checks use only the latest current-head run and block action-required check runs', () => {
+  const data = fixture();
+  data.runs = [
+    { id: 1, name: 'Maintenance validation', head_sha: head, conclusion: 'action_required' },
+    { id: 2, name: 'Maintenance validation', head_sha: head, conclusion: 'success' },
+    { id: 3, name: 'Maintenance validation', head_sha: 'b'.repeat(40), conclusion: 'action_required' }
+  ];
+  assert.equal(decide(data).state, 'REPAIR');
+  data.checks[0].conclusion = 'action_required';
+  assert.equal(decide(data).state, 'BLOCKED');
 });
