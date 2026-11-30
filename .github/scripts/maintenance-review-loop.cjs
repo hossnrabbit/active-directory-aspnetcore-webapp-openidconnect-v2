@@ -42,6 +42,14 @@ function decide({ pr, checks, reviews, threads, comments, tasks, actor, runs = [
   if (validation && validation.status !== 'completed') {
     return { state: 'WAIT', reason: 'Current-head CI execution is pending' };
   }
+  const gates = requiredChecks.map(name => checks.filter(check => check.name === name)
+    .sort((left, right) => right.id - left.id)[0]);
+  if (gates.some(check => check?.conclusion === 'action_required')) {
+    return { state: 'BLOCKED', reason: 'Required CI awaits human workflow execution approval' };
+  }
+  if (gates.some(check => check?.conclusion === 'cancelled')) {
+    return { state: 'BLOCKED', reason: 'Required CI was cancelled; automation will not restart it' };
+  }
   const retryable = validation && ['failure', 'timed_out', 'startup_failure'].includes(validation.conclusion);
   if (retryable) {
     if (!Number.isSafeInteger(validation.id) || !Number.isSafeInteger(validation.run_attempt) || validation.run_attempt < 1) {
@@ -50,14 +58,6 @@ function decide({ pr, checks, reviews, threads, comments, tasks, actor, runs = [
     if (validation.run_attempt < maxCiAttempts) {
       return { state: 'RETRY_CI', head, run: validation.id, attempt: validation.run_attempt + 1, limit: maxCiAttempts };
     }
-  }
-  const gates = requiredChecks.map(name => checks.filter(check => check.name === name)
-    .sort((left, right) => right.id - left.id)[0]);
-  if (gates.some(check => check?.conclusion === 'action_required')) {
-    return { state: 'BLOCKED', reason: 'Required CI awaits human workflow execution approval' };
-  }
-  if (gates.some(check => check?.conclusion === 'cancelled')) {
-    return { state: 'BLOCKED', reason: 'Required CI was cancelled; automation will not restart it' };
   }
   if (gates.some(check => !check || check.status !== 'completed')) {
     if (retryable) return { state: 'BLOCKED', reason: 'CI retry limit reached without completed required jobs' };

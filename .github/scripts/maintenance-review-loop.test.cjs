@@ -301,3 +301,13 @@ test('cancelled required checks do not trigger agent repair', () => {
   assert.equal(reconcile(api, 3, true).state, 'BLOCKED');
   assert.equal(writes.length, 0);
 });
+
+test('required-job cancellation or approval gates take precedence over a failed workflow retry', () => {
+  for (const conclusion of ['cancelled', 'action_required']) {
+    const data = failedRun(fixture());
+    data.checks[1].conclusion = conclusion;
+    const { api, writes } = fakeApi(data);
+    assert.equal(reconcile(api, 3, true).state, 'BLOCKED');
+    assert.equal(writes.length, 0);
+  }
+});
