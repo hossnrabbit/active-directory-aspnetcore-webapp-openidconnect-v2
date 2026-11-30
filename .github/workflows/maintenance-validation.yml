@@ -26,6 +26,8 @@ jobs:
         run: ./scripts/Test-MaintenanceRelease.ps1
       - name: Mocked assignment checks (no GitHub mutations)
         run: node --test .github/scripts/assign-maintenance-issue.test.cjs
+      - name: Mocked autonomous review/repair checks (no GitHub mutations)
+        run: node --test .github/scripts/maintenance-review-loop.test.cjs
   build-retained-applications:
     runs-on: ubuntu-latest
     timeout-minutes: 20

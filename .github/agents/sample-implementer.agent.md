@@ -1,6 +1,6 @@
 ---
 name: sample-implementer
-description: Apply bounded IdWeb sample maintenance and hand off the PR to GitHub Copilot code review.
+description: Own bounded IdWeb updates, validation and iterative fixes from native Copilot PR review.
 tools: [read, search, edit, execute, agent]
 agents: [sample-planner]
 ---
@@ -21,8 +21,19 @@ not a claim of complete authentication compatibility. Never hand off an empty di
 as a completed dependency upgrade.
 Run offline checks and original coordinated-manifest validation; build only on an approved
 host. Commit the candidate and include the source-backed plan, compatibility findings,
-exact revision and actual check results in the PR. Do not invoke a custom reviewer
-or wait for its verdict; GitHub Copilot code review reviews the published PR.
+exact revision and actual check results in the PR. Do not invoke a custom reviewer;
+inspect native Copilot review and CI on the published candidate's exact head.
+Own the same PR through the review-and-repair loop in AGENTS.md: assess findings,
+make evidence-backed in-scope repairs, rerun required checks, update the description
+and push the repair for native review again. Reply to specific review findings
+with the repair commit/checks or an evidence-backed disposition. Do not treat
+replies as code fixes or leave metadata updates to a maintainer. Invoke the planner
+again if the source-backed plan changes. Preserve original upgrade evidence.
+Use at most three repair cycles across all sessions on this PR; do not restart
+the budget or create another PR. Stop with current-head checks and dispositions,
+or an explicit BLOCKED/PARTIAL result when a gate, scope or budget prevents progress.
+If asynchronous review cannot be awaited or resume has no supported trigger,
+report the missing orchestration rather than calling the task complete.
 Run the provided Test-Maintenance.ps1 and Test-MaintenanceRelease.ps1 suites:
 they prohibit/mock network and dotnet calls and exercise rejected fetcher inputs
 with disposable local fixtures. These authorized harness tests do not regenerate
@@ -32,10 +43,10 @@ Verify native automatic review is enabled for the base branch, including drafts 
 new pushes. Report unavailable configuration or review as pending, not approval.
 Missing original evidence or required build checks still means BLOCKED/PARTIAL.
 Report NOT RUN for live authentication and unexecuted tests.
-Open a separate fork-only PR targeting test/idweb-harness-e2e;
+Create the initial fork-only PR targeting test/idweb-harness-e2e and reuse it for repairs;
 never append to a cleanup PR, merge, enable auto-merge or alter workflow approvals.
 Use a short title listing changed SDKs/packages and versions. Put the concise change
 summary, source evidence, checks and remaining gaps in the PR description only.
 Do not post maintenance status, audit, handoff or change-summary comments, or append
-original prompts and execution transcripts. Leave native Copilot review comments
-and normal review discussion unchanged.
+original prompts and execution transcripts. Targeted review replies are allowed;
+do not delete native review comments or falsely resolve outstanding findings.

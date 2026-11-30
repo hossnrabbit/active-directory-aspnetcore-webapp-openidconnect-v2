@@ -1,0 +1,151 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { decide, reconcile, repository, optIn } = require('./maintenance-review-loop.cjs');
+const head = 'a'.repeat(40);
+const reviewer = 'copilot-pull-request-reviewer[bot]';
+const implementer = 'copilot-swe-agent[bot]';
+
+function fixture() {
+  return { pr: { id: 123, state: 'open', merged: false, changed_files: 13, body: optIn,
+    user: { login: implementer }, base: { ref: 'test/idweb-harness-e2e', repo: { full_name: repository } },
+    head: { sha: head, ref: 'copilot/test-upgrade', repo: { full_name: repository } } },
+  actor: 'hossnrabbit', tasks: [], comments: [],
+  checks: ['validate-harness', 'build-retained-applications'].map((name, index) =>
+    ({ name, id: index + 1, status: 'completed', conclusion: 'success' })),
+  reviews: [{ id: 1, user: { login: reviewer }, commit_id: head, state: 'COMMENTED' }],
+  threads: [{ isResolved: false, comments: { nodes: [
+    { author: { login: 'copilot-pull-request-reviewer' }, body: 'Check the exception comparison', url: 'https://github.com/example/finding' }
+  ] } }] };
+}
+
+test('requests one scoped same-PR repair with evidence, checks, metadata and disposition instructions', () => {
+  const result = decide(fixture());
+  assert.equal(result.state, 'REPAIR');
+  assert.equal(result.cycle, 1);
+  for (const text of ['@copilot', 'SAME PR', head, 'ORIGINAL', '-Build', 'sample-planner',
+    'short title', 'maintenance-disposition:CURRENT_HEAD_SHA', 'Do not create another PR']) {
+    assert.ok(result.body.includes(text), text);
+  }
+});
+
+test('counts trusted durable attempts across heads and stops after three', () => {
+  const data = fixture();
+  for (let cycle = 1; cycle <= 3; cycle++) {
+    assert.equal(decide(data).cycle, cycle);
+    data.comments.push({ user: { login: data.actor },
+      body: `<!-- maintenance-repair:v1 head=${String(cycle).repeat(40)} cycle=${cycle} -->` });
+  }
+  assert.equal(decide(data).state, 'BLOCKED');
+});
+
+test('duplicate events wait for agent start, then block an unfulfilled completed same-head repair', () => {
+  const data = fixture();
+  data.comments.push({ user: { login: data.actor }, body: decide(data).body, created_at: '2026-11-30T01:00:00Z' });
+  assert.equal(decide(data).state, 'WAIT');
+  data.tasks.push({ state: 'completed', created_at: '2026-11-30T01:00:01Z',
+    artifacts: [{ type: 'pull', data: { id: data.pr.id } }] });
+  assert.equal(decide(data).state, 'BLOCKED');
+});
+
+test('untrusted markers and dispositions do not influence state', () => {
+  const data = fixture();
+  data.comments.push({ user: { login: 'outsider' }, body: decide(data).body });
+  data.threads[0].comments.nodes.push({ author: { login: 'outsider' }, body: `<!-- maintenance-disposition:${head} -->` });
+  assert.equal(decide(data).cycle, 1);
+});
+
+test('completed checks and current-head disposition finish without falsely resolving a thread', () => {
+  const data = fixture();
+  data.threads[0].comments.nodes.push({ author: { login: 'copilot-swe-agent' }, body: `Source-backed disposition <!-- maintenance-disposition:${head} -->` });
+  assert.equal(decide(data).state, 'REVIEWED');
+  assert.equal(data.threads[0].isResolved, false);
+  data.threads[0].comments.nodes[1].body = `<!-- maintenance-disposition:${'b'.repeat(40)} -->`;
+  assert.equal(decide(data).state, 'REPAIR');
+});
+
+test('waits for latest required checks and native review bound to the exact head', () => {
+  const data = fixture();
+  data.reviews[0].commit_id = 'b'.repeat(40);
+  assert.equal(decide(data).state, 'WAIT');
+  data.checks.push({ name: 'validate-harness', id: 99, status: 'in_progress' });
+  assert.equal(decide(data).state, 'WAIT');
+});
+
+test('failed CI is actionable even before review, but active or idle agent sessions prevent overlap', () => {
+  const data = fixture();
+  data.reviews = [];
+  data.checks[0].conclusion = 'failure';
+  assert.equal(decide(data).state, 'REPAIR');
+  for (const state of ['queued', 'in_progress', 'idle', 'waiting_for_user', 'unexpected']) {
+    data.tasks = [{ state, artifacts: [{ type: 'pull', data: { id: data.pr.id } }] }];
+    assert.equal(decide(data).state, 'WAIT', state);
+  }
+});
+
+test('closed PR stops without dispatch', () => {
+  const data = fixture();
+  data.pr.state = 'closed';
+  assert.equal(decide(data).state, 'CLOSED');
+});
+
+for (const mutation of [
+  data => { data.pr.base.ref = 'master'; },
+  data => { data.pr.base.repo.full_name = 'Azure-Samples/upstream'; },
+  data => { data.pr.head.repo.full_name = 'outsider/fork'; },
+  data => { data.pr.head.ref = 'master'; },
+  data => { data.pr.body = 'not opted in'; },
+  data => { data.actor = 'github-actions[bot]'; }
+]) {
+  test(`rejects unsafe scope: ${mutation.toString()}`, () => {
+    const data = fixture();
+    mutation(data);
+    assert.throws(() => decide(data), /BLOCKED/);
+  });
+}
+
+function fakeApi(data, changeHead = false) {
+  const writes = [];
+  let reads = 0;
+  const api = (endpoint, payload) => {
+    if (endpoint === 'user') return { login: data.actor };
+    if (endpoint === 'graphql') return { data: { repository: { pullRequest: {
+      reviewThreads: { pageInfo: { hasNextPage: false }, nodes: data.threads.map(thread =>
+        ({ ...thread, comments: { ...thread.comments, pageInfo: { hasNextPage: false } } })) }
+    } } } };
+    if (endpoint.includes('/check-runs')) return { total_count: data.checks.length, check_runs: data.checks };
+    if (endpoint.startsWith('agents/')) return { tasks: data.tasks };
+    if (endpoint.includes('/reviews?')) return data.reviews;
+    if (endpoint.includes('/comments?')) return data.comments;
+    if (endpoint.endsWith('/comments')) { writes.push(payload); return { id: 7 }; }
+    if (endpoint.endsWith('/pulls/3')) {
+      reads++;
+      return changeHead && reads > 1 ? { ...data.pr, head: { ...data.pr.head, sha: 'b'.repeat(40) } } : data.pr;
+    }
+    throw new Error(`Unexpected request: ${endpoint}`);
+  };
+  return { api, writes };
+}
+
+test('dry check never publishes; explicit dispatch writes just the repair request', () => {
+  const { api, writes } = fakeApi(fixture());
+  assert.equal(reconcile(api, 3).state, 'REPAIR');
+  assert.equal(writes.length, 0);
+  assert.equal(reconcile(api, 3, true).state, 'DISPATCHED');
+  assert.equal(writes.length, 1);
+});
+
+test('head change between observation and dispatch prevents a stale request', () => {
+  const { api, writes } = fakeApi(fixture(), true);
+  assert.equal(reconcile(api, 3, true).state, 'WAIT');
+  assert.equal(writes.length, 0);
+});
+
+test('authentication failure stops before any mutation', () => {
+  assert.throws(() => reconcile(() => { throw new Error('401'); }, 3, true), /401/);
+});
+
+test('empty PR cannot be reported as a reviewed upgrade', () => {
+  const data = fixture();
+  data.pr.changed_files = 0;
+  assert.equal(decide(data).state, 'BLOCKED');
+});
