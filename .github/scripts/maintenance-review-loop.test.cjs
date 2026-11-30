@@ -149,3 +149,14 @@ test('empty PR cannot be reported as a reviewed upgrade', () => {
   data.pr.changed_files = 0;
   assert.equal(decide(data).state, 'BLOCKED');
 });
+
+test('CLI-created owner PR requires a task record bound to the approved custom agent', () => {
+  const data = fixture();
+  data.pr.user.login = 'hossnrabbit';
+  assert.throws(() => decide(data), /BLOCKED/);
+  data.tasks.push({ state: 'completed', custom_agent: { id: 'sample-implementer' },
+    artifacts: [{ type: 'pull', data: { id: data.pr.id } }] });
+  assert.equal(decide(data).state, 'REPAIR');
+  data.tasks[0].custom_agent.id = 'different-agent';
+  assert.throws(() => decide(data), /BLOCKED/);
+});

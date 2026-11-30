@@ -11,9 +11,12 @@ const marker = /<!-- maintenance-repair:v1 head=([a-f0-9]{40}) cycle=([1-3]) -->
 const isBot = (login, expected) => login === expected || login === expected.replace(/\[bot\]$/, '');
 
 function decide({ pr, checks, reviews, threads, comments, tasks, actor }) {
+  const assignedImplementer = tasks.some(task => task.custom_agent?.id === 'sample-implementer' &&
+    task.artifacts?.some(artifact => artifact.type === 'pull' && artifact.data.id === pr.id));
   if (pr.base.repo.full_name !== repository || pr.base.ref !== baseBranch ||
       pr.head.repo?.full_name !== repository || !pr.head.ref.startsWith('copilot/') ||
-      pr.user.login !== implementer || !pr.body?.includes(optIn)) {
+      !(pr.user.login === implementer || (pr.user.login === 'hossnrabbit' && assignedImplementer)) ||
+      !pr.body?.includes(optIn)) {
     throw new Error('BLOCKED: not an opted-in maintenance PR in the approved fork.');
   }
   if (pr.state !== 'open' || pr.merged) return { state: 'CLOSED' };
@@ -200,7 +203,7 @@ function watch(number, executable = 'gh') {
   createInterface({ input: listener.stdout }).on('line', inspect);
   createInterface({ input: listener.stderr }).on('line', line => {
     console.error(line);
-    inspect();
+    if (line.startsWith('Listening for events.')) inspect();
   });
   listener.on('error', error => {
     console.error(error.message);
