@@ -58,8 +58,22 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Cannot verify pristine baseline before evidence preparation.' }
             $catalog = Get-MaintenanceCatalog
             foreach ($path in $catalog.projects) {
-              [xml] $baseline = (git show "FETCH_HEAD:$path") -join "`n"
-              if ($LASTEXITCODE -ne 0) { throw 'Cannot read original project baseline.' }
+              $start = [Diagnostics.ProcessStartInfo]::new('git')
+              $start.WorkingDirectory = $PWD.Path
+              $start.RedirectStandardOutput = $true
+              $start.UseShellExecute = $false
+              $start.ArgumentList.Add('show')
+              $start.ArgumentList.Add("FETCH_HEAD:$path")
+              $reader = [Diagnostics.Process]::Start($start)
+              $bytes = [IO.MemoryStream]::new()
+              try {
+                $reader.StandardOutput.BaseStream.CopyTo($bytes)
+                $reader.WaitForExit()
+                if ($reader.ExitCode -ne 0) { throw 'Cannot read original project baseline.' }
+                $bytes.Position = 0
+                $baseline = [xml]::new()
+                $baseline.Load($bytes)
+              } finally { $bytes.Dispose(); $reader.Dispose() }
               [xml] $candidate = Get-Content -LiteralPath $path -Raw
               foreach ($reference in $baseline.SelectNodes('//PackageReference')) {
                 if ($reference.Include -in $catalog.packages) {
