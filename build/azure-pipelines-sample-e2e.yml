@@ -31,7 +31,7 @@ stages:
     displayName: Build and offline checks (no lab credentials)
     jobs:
       - job: BuildPilot
-        timeoutInMinutes: 20
+        timeoutInMinutes: 45
         steps:
           - checkout: self
             clean: true
@@ -78,6 +78,21 @@ stages:
             inputs:
               targetPath: '$(Build.ArtifactStagingDirectory)\sample-e2e'
               artifact: sample-e2e
+          - task: PowerShell@2
+            displayName: Functional checks with synthetic identities and mocked external network
+            inputs:
+              pwsh: true
+              filePath: scripts\Test-SampleFunctional.ps1
+              arguments: '-ResultsDirectory "$(Common.TestResultsDirectory)\sample-functional"'
+          - task: PublishTestResults@2
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFormat: VSTest
+              testResultsFiles: '$(Common.TestResultsDirectory)\sample-functional\*.trx'
+              failTaskOnFailedTests: true
+              failTaskOnMissingResultsFile: true
+              publishRunAttachments: false
+              testRunTitle: Mocked functional sample checks (not live E2E)
           - task: PowerShell@2
             displayName: Report live-test scope
             inputs:

@@ -9,7 +9,7 @@ registration scripts, review policies or merge requirements.
 ## Scope
 
 The catalog in scripts/maintenance-samples.json identifies thirteen eligible
-applications, five support UI-test projects and five excluded B2C/sovereign
+applications, six test support projects and five excluded B2C/sovereign
 projects. Excluded files may be absent. Unknown projects or missing retained
 projects fail validation rather than silently changing the scope.
 
@@ -209,6 +209,42 @@ pwsh -NoProfile -File .\scripts\Test-SampleE2E.ps1
 The pipeline also builds the new test project and runs its `Category=Offline`
 credential-origin guard tests. Live tests must run only on the approved hosted
 agent, after protected-resource approval.
+
+### Mocked functional coverage
+
+The credential-free build also runs `scripts/Test-SampleFunctional.ps1` against
+nine additional sample projects. It builds and boots the real application for
+each case using ASP.NET Core TestServer; application controllers, middleware,
+authorization policies and in-memory stores are not mocked. Synthetic signed JWTs
+and encrypted cookies supply test identities. OIDC metadata is static and external
+HTTP transports are replaced with a strict handler: only explicitly configured
+synthetic Graph responses are accepted; unexpected requests fail the test.
+These checks do not use lab credentials, provision dependencies or complete live
+Entra authentication.
+
+| Sample project | Functional checks |
+| --- | --- |
+| MyOrg Todo service | Anonymous/invalid-signature rejection, scope enforcement, read/write CRUD |
+| AnyOrg Todo service | Same API checks using the sample's existing in-memory database |
+| MyOrg and AnyOrg Todo clients | Sign-in challenge and authenticated landing-page rendering |
+| Roles | Authenticated home and denial of directory-user access without the required role |
+| Groups | Authenticated home, member denial and administrator-group access to the admin area |
+| Multi-API web app | Sign-in challenge and authenticated home; ARM/Storage operations are not run |
+| Hybrid flow | Sign-in challenge and server-rendered protected profile; SPA token exchange/contacts are not run |
+| BFF | Login/account endpoints, anonymous profile rejection and profile returned through mocked Graph HTTP |
+
+The runner requires all 29 functional tests to execute and pass, with a separate
+TRX per project. Projects run sequentially in separate test processes because
+several samples intentionally share an assembly name. `SampleScenario` and
+`SampleProject` are supplied by the runner's fixed case list; normal sample
+configuration and package versions are not rewritten.
+
+The SQL token-cache and SQL tenant-onboarding examples remain outside this
+functional matrix: no SQL service is provisioned and their database behavior is
+not represented as tested. External identity providers, cross-tenant onboarding,
+SPA browser behavior, positive role-based Graph directory access, downstream
+client/OBO token acquisition and ARM/Blob calls are also not validated by these
+mocked checks. They must not be reported as live E2E coverage.
 
 The lab user's sign-in/password policies and any test-user group exemptions must
 be approved and configured by the lab owner. The pipeline does not create MFA or

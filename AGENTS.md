@@ -5,7 +5,7 @@
 This repository demonstrates ASP.NET Core integration through Microsoft.Identity.Web
 (IdWeb). It is not a direct Microsoft.Identity.Client maintenance destination.
 Read scripts/maintenance-samples.json: thirteen retained applications are eligible;
-five UI-test projects are support only; five B2C/sovereign projects are excluded
+six test projects are support only; five B2C/sovereign projects are excluded
 whether present or already removed. Never recreate excluded projects. The harness
 does not depend on the separate cleanup PR.
 
