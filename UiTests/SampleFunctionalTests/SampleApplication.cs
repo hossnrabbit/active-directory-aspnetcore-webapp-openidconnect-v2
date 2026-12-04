@@ -222,7 +222,9 @@ internal sealed class ExternalNetworkStub : HttpMessageHandler
                 metadata = new[] { new { preferred_network = "login.microsoftonline.com", preferred_cache = "login.microsoftonline.com",
                     aliases = new[] { "login.microsoftonline.com", "login.windows.net", "sts.windows.net" } } }
             }));
-        if (request.Method == HttpMethod.Post && uri.Host == "identity.example.invalid" && uri.AbsolutePath == "/token")
+        if (request.Method == HttpMethod.Post &&
+            (uri.AbsoluteUri == "https://identity.example.invalid/token" ||
+             uri.AbsoluteUri == $"https://login.microsoftonline.com/{SampleApplication.Tenant}/oauth2/v2.0/token"))
             return Json(OAuthResponse?.Invoke() ?? throw new InvalidOperationException("No synthetic OAuth response was configured."));
         if (request.Method == HttpMethod.Get && request.RequestUri?.GetLeftPart(UriPartial.Path) == "https://graph.microsoft.com/v1.0/me")
             return Json($$"""{"@odata.context":"https://graph.microsoft.com/v1.0/$metadata#users/$entity","id":"{{SampleApplication.UserId}}","displayName":"{{SampleApplication.DisplayName}}","userPrincipalName":"functional@example.invalid"}""");
