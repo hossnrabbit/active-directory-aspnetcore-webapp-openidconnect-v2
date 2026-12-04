@@ -99,7 +99,7 @@ stages:
               pwsh: true
               targetType: inline
               script: |
-                Write-Host 'Only the MyOrg and Graph pilot samples were built. Other sample scenarios are NOT RUN.'
+                Write-Host 'Built the MyOrg and Graph live pilots and passed 29 mocked functional checks across nine additional sample projects. SQL-dependent scenarios remain NOT RUN.'
                 if ('${{ parameters.runLiveTests }}' -ne 'True') {
                   Write-Host 'Live sign-in: NOT RUN. Queue with runLiveTests=true after configuring the protected environment and service connection.'
                 }

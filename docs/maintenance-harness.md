@@ -216,7 +216,9 @@ The credential-free build also runs `scripts/Test-SampleFunctional.ps1` against
 nine additional sample projects. It builds and boots the real application for
 each case using ASP.NET Core TestServer; application controllers, middleware,
 authorization policies and in-memory stores are not mocked. Synthetic signed JWTs
-and encrypted cookies supply test identities. OIDC metadata is static and external
+supply API identities; web tests complete the sample's OIDC callback against
+mocked identity-provider HTTP responses, populating its real token cache and cookie.
+OIDC middleware metadata is static and external
 HTTP transports are replaced with a strict handler: only explicitly configured
 synthetic Graph responses are accepted; unexpected requests fail the test.
 These checks do not use lab credentials, provision dependencies or complete live

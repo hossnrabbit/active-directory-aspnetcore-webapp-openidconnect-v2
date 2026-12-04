@@ -31,7 +31,7 @@ public class WebFunctionalTests(SampleApplication application) : IClassFixture<S
     [Fact]
     public async Task AuthenticatedCookieReachesTheSampleApplication()
     {
-        using var client = application.CookieClient();
+        using var client = await application.CookieClientAsync();
         using var response = await client.GetAsync(
 #if FUNCTIONAL_BFF
             "/api/auth/account"
@@ -55,7 +55,7 @@ public class WebFunctionalTests(SampleApplication application) : IClassFixture<S
     [Fact]
     public async Task SignedInUserWithoutRequiredRoleCannotReadDirectoryUsers()
     {
-        using var client = application.CookieClient();
+        using var client = await application.CookieClientAsync();
         using var response = await client.GetAsync("/Home/Users");
         AssertAccessDenied(response);
     }
@@ -65,7 +65,7 @@ public class WebFunctionalTests(SampleApplication application) : IClassFixture<S
     [Fact]
     public async Task OrdinaryMemberCannotEnterAdminArea()
     {
-        using var client = application.CookieClient(new Claim("groups", SampleApplication.MemberGroup));
+        using var client = await application.CookieClientAsync(new Claim("groups", SampleApplication.MemberGroup));
         using var response = await client.GetAsync("/Admin");
         AssertAccessDenied(response);
     }
@@ -73,7 +73,7 @@ public class WebFunctionalTests(SampleApplication application) : IClassFixture<S
     [Fact]
     public async Task AdminGroupCanEnterAdminArea()
     {
-        using var client = application.CookieClient(new Claim("groups", SampleApplication.AdminGroup));
+        using var client = await application.CookieClientAsync(new Claim("groups", SampleApplication.AdminGroup));
         using var response = await client.GetAsync("/Admin");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("text/html", response.Content.Headers.ContentType?.MediaType);
@@ -92,7 +92,7 @@ public class WebFunctionalTests(SampleApplication application) : IClassFixture<S
     [Fact]
     public async Task AuthenticatedProfileUsesMockedGraphNetworkResponse()
     {
-        using var client = application.CookieClient();
+        using var client = await application.CookieClientAsync();
         using var response = await client.GetAsync("/api/profile");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         var profile = await response.Content.ReadFromJsonAsync<JsonElement>();
