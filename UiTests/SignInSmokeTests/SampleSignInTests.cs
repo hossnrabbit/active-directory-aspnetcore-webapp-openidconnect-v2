@@ -346,7 +346,7 @@ public class SampleSignInTests
             foreach (var cookie in await context.CookiesAsync())
             {
                 if (cookie.Domain == "localhost" && cookie.Secure)
-                    handler.CookieContainer.Add(new Uri(SampleUrl), new Cookie(cookie.Name, cookie.Value, cookie.Path)
+                    handler.CookieContainer.Add(new Uri(SampleUrl), new System.Net.Cookie(cookie.Name, cookie.Value, cookie.Path)
                     {
                         Secure = true, HttpOnly = cookie.HttpOnly
                     });
