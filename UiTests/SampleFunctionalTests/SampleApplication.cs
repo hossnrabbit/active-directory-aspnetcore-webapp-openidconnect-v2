@@ -151,6 +151,7 @@ public sealed class SampleApplication : WebApplicationFactory<SampleEntry>
         var nonce = query["nonce"].ToString();
         if (string.IsNullOrEmpty(nonce))
             throw new InvalidOperationException("The functional sign-in challenge omitted its nonce.");
+        var clientInfo = Base64UrlEncoder.Encode(JsonSerializer.Serialize(new { uid = UserId, utid = Tenant }));
         network.OAuthResponse = () =>
         {
             var key = new RsaSecurityKey(rsa) { KeyId = "functional-key" };
@@ -162,12 +163,13 @@ public sealed class SampleApplication : WebApplicationFactory<SampleEntry>
             {
                 token_type = "Bearer", scope = "openid profile offline_access User.Read", expires_in = 300,
                 access_token = Token(), id_token = idToken, refresh_token = "synthetic-refresh-token",
-                client_info = Base64UrlEncoder.Encode(JsonSerializer.Serialize(new { uid = UserId, utid = Tenant }))
+                client_info = clientInfo
             });
         };
         using var callback = await client.PostAsync("/signin-oidc", new FormUrlEncodedContent(new Dictionary<string, string>
         {
-            ["code"] = "synthetic-authorization-code", ["state"] = query["state"].ToString()
+            ["code"] = "synthetic-authorization-code", ["state"] = query["state"].ToString(),
+            ["client_info"] = clientInfo
         }));
         if (callback.StatusCode != HttpStatusCode.Redirect)
             throw new InvalidOperationException($"Synthetic OIDC callback failed with HTTP {(int)callback.StatusCode}: {await callback.Content.ReadAsStringAsync()}");
