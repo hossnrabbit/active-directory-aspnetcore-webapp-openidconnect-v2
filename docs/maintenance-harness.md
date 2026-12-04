@@ -161,7 +161,11 @@ runtime permission. Use the new
   backing secret (empty export password), plus `IdentitySamples-Test-UserName`
   and `IdentitySamples-Test-UserPassword` secrets.
 - Use a dedicated cloud-only lab user whose approved policy supports unattended
-  browser sign-in. This test never grants consent or bypasses MFA, Conditional
+  browser sign-in. If the lab uses an administrator-approved non-MFA test-user
+  group, add only the dedicated test users to that existing group before running
+  live tests, and allow time for membership propagation. This is a separate
+  administrator operation; the pipeline never manages group membership or policies.
+  This test never grants consent or bypasses MFA, Conditional
   Access, federation, CAPTCHA or expired-password prompts. Resolve such
   prerequisites administratively; do not weaken tenant-wide policies.
 
@@ -206,8 +210,9 @@ The pipeline also builds the new test project and runs its `Category=Offline`
 credential-origin guard tests. Live tests must run only on the approved hosted
 agent, after protected-resource approval.
 
-The lab user retains the tenant's normal sign-in/password policies; no MFA or
-Conditional Access exclusions are created. Rotate the test password before its
+The lab user's sign-in/password policies and any test-user group exemptions must
+be approved and configured by the lab owner. The pipeline does not create MFA or
+Conditional Access exclusions. Rotate the test password before its
 vault-secret expiration and the certificate before its expiry, updating both
 application public keys and the queued thumbprint when rotating the certificate.
 The authentication certificate's private key must not be copied to the repository.
