@@ -19,6 +19,15 @@ parameters:
   - name: clientId
     type: string
     default: '00000000-0000-0000-0000-000000000000'
+  - name: apiClientId
+    type: string
+    default: '00000000-0000-0000-0000-000000000000'
+  - name: adminGroupId
+    type: string
+    default: '00000000-0000-0000-0000-000000000000'
+  - name: memberGroupId
+    type: string
+    default: '00000000-0000-0000-0000-000000000000'
   - name: certificateThumbprint
     type: string
     default: not-configured
@@ -46,16 +55,32 @@ stages:
               pwsh: true
               filePath: scripts\Test-SampleE2E.ps1
           - task: PowerShell@2
-            displayName: Publish MyOrg and Graph samples and build smoke tests
+            displayName: Build eleven live sample projects and smoke tests
             inputs:
               pwsh: true
               targetType: inline
               script: |
                 $ErrorActionPreference = 'Stop'
-                dotnet publish '1-WebApp-OIDC\1-1-MyOrg\WebApp-OpenIDConnect-DotNet.csproj' --configuration Release --framework net8.0 --output '$(Build.ArtifactStagingDirectory)\sample-e2e\sample\oidc'
-                if ($LASTEXITCODE -ne 0) { throw 'Sample publish failed.' }
-                dotnet publish '2-WebApp-graph-user\2-1-Call-MSGraph\WebApp-OpenIDConnect-DotNet-graph.csproj' --configuration Release --framework net8.0 --output '$(Build.ArtifactStagingDirectory)\sample-e2e\sample\graph'
-                if ($LASTEXITCODE -ne 0) { throw 'Graph sample publish failed.' }
+                $samples = @(
+                  @{ Name = 'oidc'; Project = '1-WebApp-OIDC\1-1-MyOrg\WebApp-OpenIDConnect-DotNet.csproj'; Assembly = 'WebApp-OpenIDConnect-DotNet.dll' },
+                  @{ Name = 'graph'; Project = '2-WebApp-graph-user\2-1-Call-MSGraph\WebApp-OpenIDConnect-DotNet-graph.csproj'; Assembly = 'CallMSGraph.dll' },
+                  @{ Name = 'todo-myorg'; Project = '4-WebApp-your-API\4-1-MyOrg\Client\TodoListClient.csproj'; Assembly = 'TodoListClient.dll' },
+                  @{ Name = 'api-myorg'; Project = '4-WebApp-your-API\4-1-MyOrg\TodoListService\TodoListService.csproj'; Assembly = 'TodoListService.dll' },
+                  @{ Name = 'todo-anyorg'; Project = '4-WebApp-your-API\4-3-AnyOrg\ToDoListClient\ToDoListClient.csproj'; Assembly = 'ToDoListClient.dll' },
+                  @{ Name = 'api-anyorg'; Project = '4-WebApp-your-API\4-3-AnyOrg\TodoListService\ToDoListService.csproj'; Assembly = 'ToDoListService.dll' },
+                  @{ Name = 'roles'; Project = '5-WebApp-AuthZ\5-1-Roles\WebApp-OpenIDConnect-DotNet.csproj'; Assembly = 'WebApp-OpenIDConnect-DotNet.dll' },
+                  @{ Name = 'groups'; Project = '5-WebApp-AuthZ\5-2-Groups\WebApp-OpenIDConnect-DotNet.csproj'; Assembly = 'WebApp-OpenIDConnect-DotNet.dll' },
+                  @{ Name = 'multi-api'; Project = '3-WebApp-multi-APIs\WebApp-OpenIDConnect-DotNet.csproj'; Assembly = 'WebApp-OpenIDConnect-DotNet.dll' },
+                  @{ Name = 'hybrid'; Project = '2-WebApp-graph-user\2-5-HybridFlow\2-5-HybridFlow.csproj'; Assembly = '2-5-HybridFlow.dll' },
+                  @{ Name = 'bff'; Project = '2-WebApp-graph-user\2-6-BFF-Proxy\CallGraphBFF.csproj'; Assembly = 'CallGraphBFF.dll' }
+                )
+                foreach ($sample in $samples) {
+                  $output = Join-Path '$(Build.ArtifactStagingDirectory)\sample-e2e\sample' $sample.Name
+                  $command = if ($sample.Name -eq 'bff') { 'build' } else { 'publish' }
+                  & dotnet $command $sample.Project --configuration Release --framework net8.0 --output $output
+                  if ($LASTEXITCODE -ne 0) { throw "Sample build failed: $($sample.Name)." }
+                  if (!(Test-Path -LiteralPath (Join-Path $output $sample.Assembly) -PathType Leaf)) { throw "Sample assembly missing: $($sample.Name)." }
+                }
                 dotnet build 'UiTests\SignInSmokeTests\SignInSmokeTests.csproj' --configuration Release --framework net8.0 --output '$(Build.ArtifactStagingDirectory)\sample-e2e\tests'
                 if ($LASTEXITCODE -ne 0) { throw 'Smoke-test build failed.' }
                 foreach ($relativePath in @('sample\oidc\WebApp-OpenIDConnect-DotNet.dll', 'sample\graph\CallMSGraph.dll', 'tests\SignInSmokeTests.dll')) {
@@ -99,20 +124,20 @@ stages:
               pwsh: true
               targetType: inline
               script: |
-                Write-Host 'Built the MyOrg and Graph live pilots and passed 29 mocked functional checks across nine additional sample projects. SQL-dependent scenarios remain NOT RUN.'
+                Write-Host 'Built eleven sample projects for ten required live cases and passed 29 additional functional checks. SQL-dependent scenarios remain NOT RUN.'
                 if ('${{ parameters.runLiveTests }}' -ne 'True') {
                   Write-Host 'Live sign-in: NOT RUN. Queue with runLiveTests=true after configuring the protected environment and service connection.'
                 }
 
   - ${{ if eq(parameters.runLiveTests, true) }}:
       - stage: Live
-        displayName: Protected MyOrg and Graph tests
+        displayName: Protected live sample tests
         dependsOn: Build
         jobs:
           - deployment: SignIn
-            displayName: Run two real certificate-backed sample tests
+            displayName: Run ten real certificate-backed sample cases
             environment: IdentitySamples-SampleE2E
-            timeoutInMinutes: 15
+            timeoutInMinutes: 30
             strategy:
               runOnce:
                 deploy:
@@ -140,7 +165,7 @@ stages:
                             $value = [Environment]::GetEnvironmentVariable($name)
                             if ([string]::IsNullOrWhiteSpace($value) -or $value -eq 'not-configured') { throw "$name is required for a live run." }
                           }
-                          foreach ($name in @('TENANT_ID', 'CLIENT_ID')) {
+                          foreach ($name in @('TENANT_ID', 'CLIENT_ID', 'API_CLIENT_ID', 'ADMIN_GROUP_ID', 'MEMBER_GROUP_ID')) {
                             $id = [guid]::Empty
                             if (![guid]::TryParse([Environment]::GetEnvironmentVariable($name), [ref]$id) -or $id -eq [guid]::Empty) { throw "$name must be a non-empty GUID." }
                           }
@@ -150,6 +175,9 @@ stages:
                         VAULT_NAME: ${{ parameters.keyVaultName }}
                         TENANT_ID: ${{ parameters.tenantId }}
                         CLIENT_ID: ${{ parameters.clientId }}
+                        API_CLIENT_ID: ${{ parameters.apiClientId }}
+                        ADMIN_GROUP_ID: ${{ parameters.adminGroupId }}
+                        MEMBER_GROUP_ID: ${{ parameters.memberGroupId }}
                         CERTIFICATE_THUMBPRINT: ${{ parameters.certificateThumbprint }}
                     - task: PowerShell@2
                       displayName: Install the matching Playwright browser
@@ -176,6 +204,9 @@ stages:
                         E2E_ALLOW_LIVE: 'true'
                         E2E_TENANT_ID: ${{ parameters.tenantId }}
                         E2E_CLIENT_ID: ${{ parameters.clientId }}
+                        E2E_API_CLIENT_ID: ${{ parameters.apiClientId }}
+                        E2E_ADMIN_GROUP_ID: ${{ parameters.adminGroupId }}
+                        E2E_MEMBER_GROUP_ID: ${{ parameters.memberGroupId }}
                         E2E_CERTIFICATE_THUMBPRINT: ${{ parameters.certificateThumbprint }}
                         E2E_AUTH_PFX_BASE64: $(IdentitySamples-Test-Auth)
                         E2E_USER_NAME: $(IdentitySamples-Test-UserName)
@@ -188,4 +219,4 @@ stages:
                         failTaskOnFailedTests: true
                         failTaskOnMissingResultsFile: true
                         publishRunAttachments: false
-                        testRunTitle: Live sign-in and Graph profile (two required tests)
+                        testRunTitle: Live sample flows (ten required cases across eleven projects)

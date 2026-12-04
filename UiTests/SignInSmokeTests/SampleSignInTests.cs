@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Playwright;
 using Xunit;
@@ -10,6 +11,7 @@ namespace SignInSmokeTests;
 public class SampleSignInTests
 {
     private const string SampleUrl = "https://localhost:44321";
+    private const string ApiUrl = "https://localhost:44351";
 
     internal static bool IsTrustedLoginOrigin(string url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
@@ -52,66 +54,27 @@ public class SampleSignInTests
 
     [Theory]
     [Trait("Category", "Live")]
-    [InlineData("oidc", "WebApp-OpenIDConnect-DotNet.dll", false)]
-    [InlineData("graph", "CallMSGraph.dll", true)]
-    public async Task RealUser_CertificateBackedSignIn(string sampleDirectory, string assemblyName, bool verifyGraph)
+    [InlineData("oidc", "WebApp-OpenIDConnect-DotNet.dll", "oidc", null)]
+    [InlineData("graph", "CallMSGraph.dll", "graph", null)]
+    [InlineData("todo-myorg", "TodoListClient.dll", "todo-myorg", "api-myorg")]
+    [InlineData("todo-anyorg", "ToDoListClient.dll", "todo-anyorg", "api-anyorg")]
+    [InlineData("roles", "WebApp-OpenIDConnect-DotNet.dll", "roles", null)]
+    [InlineData("groups", "WebApp-OpenIDConnect-DotNet.dll", "groups-admin", null)]
+    [InlineData("groups", "WebApp-OpenIDConnect-DotNet.dll", "groups-member", null)]
+    [InlineData("multi-api", "WebApp-OpenIDConnect-DotNet.dll", "multi-api", null)]
+    [InlineData("hybrid", "2-5-HybridFlow.dll", "hybrid", null)]
+    [InlineData("bff", "CallGraphBFF.dll", "bff", null)]
+    public async Task RealUser_CertificateBackedSignIn(string sampleDirectory, string assemblyName, string scenario, string? apiDirectory)
     {
         if (Environment.GetEnvironmentVariable("E2E_ALLOW_LIVE") != "true")
             throw new XunitException("Live tests require explicit pipeline opt-in; they are not skipped as success.");
 
-        static string Required(string name) =>
-            !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name))
-                ? Environment.GetEnvironmentVariable(name)!
-                : throw new XunitException($"Required setting {name} is missing.");
-
-        var sampleDll = Path.Combine(Required("E2E_SAMPLE_ROOT"), sampleDirectory, assemblyName);
-        Assert.True(File.Exists(sampleDll), "The selected sample assembly is missing from the pipeline artifact.");
-        var tenantId = Required("E2E_TENANT_ID");
-        var clientId = Required("E2E_CLIENT_ID");
-        var thumbprint = Required("E2E_CERTIFICATE_THUMBPRINT");
         var userName = Required("E2E_USER_NAME");
         var password = Required("E2E_USER_PASSWORD");
-        var httpsPath = Required("E2E_HTTPS_PFX_PATH");
-        var httpsPassword = Required("E2E_HTTPS_PFX_PASSWORD");
         var stage = "starting the sample";
-
-        var startInfo = new ProcessStartInfo("dotnet")
-        {
-            WorkingDirectory = Path.GetDirectoryName(sampleDll)!,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-        startInfo.ArgumentList.Add(sampleDll);
-        foreach (var key in startInfo.Environment.Keys.Where(key => key.StartsWith("E2E_", StringComparison.Ordinal)).ToArray())
-            startInfo.Environment.Remove(key);
-        startInfo.Environment["ASPNETCORE_ENVIRONMENT"] = "Development";
-        startInfo.Environment["ASPNETCORE_URLS"] = SampleUrl;
-        startInfo.Environment["Kestrel__Endpoints__Https__Url"] = SampleUrl;
-        startInfo.Environment["Kestrel__Certificates__Default__Path"] = httpsPath;
-        startInfo.Environment["Kestrel__Certificates__Default__Password"] = httpsPassword;
-        startInfo.Environment["AzureAd__Instance"] = "https://login.microsoftonline.com/";
-        startInfo.Environment["AzureAd__TenantId"] = tenantId;
-        startInfo.Environment["AzureAd__ClientId"] = clientId;
-        startInfo.Environment["AzureAd__ClientSecret"] = "";
-        startInfo.Environment["AzureAd__CallbackPath"] = "/signin-oidc";
-        startInfo.Environment["AzureAd__ClientCredentials__0__SourceType"] = "StoreWithThumbprint";
-        startInfo.Environment["AzureAd__ClientCredentials__0__ClientSecret"] = "";
-        startInfo.Environment["AzureAd__ClientCredentials__0__CertificateStorePath"] = "CurrentUser/My";
-        startInfo.Environment["AzureAd__ClientCredentials__0__CertificateThumbprint"] = thumbprint;
-        startInfo.Environment["Logging__LogLevel__Default"] = "Warning";
-        if (verifyGraph)
-        {
-            startInfo.Environment["DownstreamApi__BaseUrl"] = "https://graph.microsoft.com/v1.0";
-            startInfo.Environment["DownstreamApi__Scopes"] = "User.Read";
-        }
-
-        using var sample = Process.Start(startInfo)
-            ?? throw new XunitException("The sample process could not be started.");
-        sample.OutputDataReceived += (_, _) => { };
-        sample.ErrorDataReceived += (_, _) => { };
-        sample.BeginOutputReadLine();
-        sample.BeginErrorReadLine();
+        using var api = apiDirectory is null ? null : StartSample(apiDirectory,
+            apiDirectory == "api-myorg" ? "TodoListService.dll" : "ToDoListService.dll", scenario, isApi: true);
+        using var sample = StartSample(sampleDirectory, assemblyName, scenario);
         try
         {
             stage = "waiting for sample readiness";
@@ -119,26 +82,22 @@ public class SampleSignInTests
             {
                 Timeout = TimeSpan.FromSeconds(2)
             };
-            var ready = false;
-            for (var attempt = 0; attempt < 30; attempt++)
+            if (api is not null)
             {
-                if (sample.HasExited)
-                    throw new XunitException($"Sample exited during startup with code {sample.ExitCode}; application output is withheld to protect authentication data.");
-                try
-                {
-                    using var response = await http.GetAsync(SampleUrl + "/Home/Error");
-                    if (response.StatusCode == HttpStatusCode.OK)
-                    {
-                        ready = true;
-                        break;
-                    }
-                }
-                catch (HttpRequestException) when (!sample.HasExited) { }
-                catch (TaskCanceledException) when (!sample.HasExited) { }
-                await Task.Delay(1000);
+                await WaitForReadyAsync(api, http, ApiUrl + "/api/TodoList", HttpStatusCode.Unauthorized);
+                using var rejected = await http.GetAsync(ApiUrl + "/api/TodoList");
+                Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
             }
-            Assert.True(ready, "Sample did not become ready within the bounded startup window.");
-            using var anonymous = await http.GetAsync(SampleUrl + "/");
+            await WaitForReadyAsync(sample, http, SampleUrl +
+                (scenario == "bff" ? "/api/auth/account" : "/Home/Error"), HttpStatusCode.OK);
+            var entry = scenario switch
+            {
+                "bff" => "/api/auth/login",
+                "hybrid" => "/Home/Profile",
+                "todo-anyorg" => "/TodoList",
+                _ => "/"
+            };
+            using var anonymous = await http.GetAsync(SampleUrl + entry);
             Assert.Equal(HttpStatusCode.Redirect, anonymous.StatusCode);
             Assert.True(IsTrustedLoginOrigin(anonymous.Headers.Location?.AbsoluteUri ?? ""),
                 "The protected page must challenge to the expected Entra HTTPS origin.");
@@ -149,7 +108,7 @@ public class SampleSignInTests
             var page = await context.NewPageAsync();
             page.SetDefaultTimeout(30000);
             stage = "opening the Entra sign-in page";
-            await page.GotoAsync(SampleUrl);
+            await page.GotoAsync(SampleUrl + entry);
             await page.WaitForURLAsync(IsTrustedLoginOrigin);
 
             stage = "submitting the test-user name";
@@ -169,11 +128,17 @@ public class SampleSignInTests
             for (var attempt = 0; attempt < 60; attempt++)
             {
                 if (Uri.TryCreate(page.Url, UriKind.Absolute, out var uri) &&
-                    uri.GetLeftPart(UriPartial.Authority) == SampleUrl &&
-                    await page.GetByRole(AriaRole.Link, new() { Name = "Sign out", Exact = true }).IsVisibleAsync())
+                    uri.GetLeftPart(UriPartial.Authority) == SampleUrl)
                 {
-                    authenticated = true;
-                    break;
+                    if (scenario == "bff")
+                    {
+                        await page.GotoAsync(SampleUrl + "/api/auth/account");
+                        using var account = JsonDocument.Parse(await page.Locator("body").InnerTextAsync());
+                        authenticated = account.RootElement.GetProperty("isAuthenticated").GetBoolean();
+                    }
+                    else
+                        authenticated = await page.GetByRole(AriaRole.Link, new() { NameRegex = new(@"^Sign out$", RegexOptions.IgnoreCase) }).IsVisibleAsync();
+                    if (authenticated) break;
                 }
                 if (IsTrustedLoginOrigin(page.Url))
                 {
@@ -194,7 +159,7 @@ public class SampleSignInTests
                         DescribeAuthenticationFailure(await page.Locator("body").InnerTextAsync()));
                 throw new XunitException("Sign-in left the expected Entra/sample origins; external prompts and policy requirements are not bypassed.");
             }
-            if (verifyGraph)
+            if (scenario == "graph")
             {
                 stage = "checking the real Microsoft Graph profile response";
                 var response = await page.GotoAsync(SampleUrl + "/Home/Profile");
@@ -213,7 +178,7 @@ public class SampleSignInTests
                 Assert.True(Guid.TryParse(id.Trim(), out var objectId) && objectId != Guid.Empty,
                     "Microsoft Graph did not return a valid user object ID.");
             }
-            else
+            else if (scenario == "oidc")
             {
                 stage = "checking the protected sample content";
                 await Assertions.Expect(page.GetByRole(AriaRole.Heading, new()
@@ -221,17 +186,210 @@ public class SampleSignInTests
                     Name = "ASP.NET Core web app signing-in users in your organization"
                 })).ToBeVisibleAsync();
             }
+            else if (scenario.StartsWith("todo-", StringComparison.Ordinal))
+            {
+                stage = "checking real delegated API CRUD" + (scenario == "todo-anyorg" ? " and Graph OBO" : "");
+                await VerifyTodoAsync(page, scenario == "todo-anyorg", userName);
+            }
+            else if (scenario == "roles")
+            {
+                stage = "checking the real app-role claim, allowed Graph directory read and denied DirectoryViewers policy";
+                Assert.True(await page.Locator("tr").Filter(new() { HasTextRegex = new(@"roles\s+UserReaders") }).CountAsync() > 0,
+                    "The real identity token did not contain the assigned UserReaders app role.");
+                var response = await page.GotoAsync(SampleUrl + "/Home/Users");
+                Assert.True(response?.Status == 200, "The app-role-protected Graph directory endpoint did not return HTTP 200.");
+                await Assertions.Expect(page.GetByRole(AriaRole.Heading, new() { Name = "Users in your tenant", Exact = true })).ToBeVisibleAsync();
+                Assert.True(await page.Locator("table tr").CountAsync() > 1, "The live Graph directory result was empty.");
+                await AssertAccessDeniedAsync(context, "/Account/Groups");
+            }
+            else if (scenario.StartsWith("groups-", StringComparison.Ordinal))
+            {
+                stage = "checking real security-group claims and authorization policy";
+                Assert.True(await page.Locator("tr").Filter(new() { HasText = Required("E2E_ADMIN_GROUP_ID") }).CountAsync() > 0,
+                    "The assigned isolated security group was absent from the real identity token.");
+                if (scenario == "groups-admin")
+                {
+                    var response = await page.GotoAsync(SampleUrl + "/Admin");
+                    Assert.True(response?.Status == 200, "The real admin-group member was denied access.");
+                }
+                else
+                    await AssertAccessDeniedAsync(context, "/Admin");
+            }
+            else if (scenario == "bff")
+            {
+                stage = "checking BFF cookie validation and the real Graph profile";
+                using var rejected = await http.GetAsync(SampleUrl + "/api/profile");
+                Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
+                var response = await page.GotoAsync(SampleUrl + "/api/profile");
+                Assert.True(response?.Status == 200, "The authenticated BFF Graph endpoint did not return HTTP 200.");
+                using var profile = JsonDocument.Parse(await page.Locator("body").InnerTextAsync());
+                Assert.True(Guid.TryParse(profile.RootElement.GetProperty("id").GetString(), out var id) && id != Guid.Empty,
+                    "The BFF Graph profile did not contain a valid object ID.");
+                Assert.True(string.Equals(profile.RootElement.GetProperty("userPrincipalName").GetString(), userName, StringComparison.OrdinalIgnoreCase),
+                    "The BFF Graph profile did not match the dedicated test user.");
+            }
+            else if (scenario == "multi-api")
+            {
+                stage = "checking the multi-API sample's real Graph REST profile";
+                var response = await page.GotoAsync(SampleUrl + "/Home/Profile");
+                Assert.True(response?.Status == 200, "The multi-API Graph profile endpoint did not return HTTP 200.");
+                var upn = await page.Locator("tr")
+                    .Filter(new() { Has = page.Locator("td").Filter(new() { HasTextRegex = new(@"^\s*userPrincipalName\s*$") }) })
+                    .Locator("td").Nth(1).InnerTextAsync();
+                Assert.True(string.Equals(upn.Trim(), userName, StringComparison.OrdinalIgnoreCase),
+                    "The multi-API Graph profile did not match the dedicated test user.");
+            }
+            else
+            {
+                stage = "checking the authenticated server-rendered sample page";
+                var response = await page.GotoAsync(SampleUrl + (scenario == "hybrid" ? "/Home/Profile" : "/"));
+                Assert.True(response?.Status == 200, "The authenticated sample endpoint did not return HTTP 200.");
+                await Assertions.Expect(page.GetByRole(AriaRole.Link, new() { NameRegex = new(@"^Sign out$", RegexOptions.IgnoreCase) })).ToBeVisibleAsync();
+            }
         }
         catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
         {
             // Playwright action logs may include filled credentials; never attach the original exception.
             throw new XunitException($"Browser failure while {stage}. Browser logs, pages, screenshots and traces are withheld to protect credentials and tokens.");
         }
-        finally
+    }
+
+    private static string Required(string name) =>
+        !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name))
+            ? Environment.GetEnvironmentVariable(name)!
+            : throw new XunitException($"Required setting {name} is missing.");
+
+    private static RunningSample StartSample(string directory, string assembly, string scenario, bool isApi = false)
+    {
+        var dll = Path.Combine(Required("E2E_SAMPLE_ROOT"), directory, assembly);
+        Assert.True(File.Exists(dll), "A selected sample assembly is missing from the pipeline artifact.");
+        var url = isApi ? ApiUrl : SampleUrl;
+        var tenant = Required("E2E_TENANT_ID");
+        var apiId = Required("E2E_API_CLIENT_ID");
+        var groupAdmin = Required("E2E_ADMIN_GROUP_ID");
+        var groupMember = Required("E2E_MEMBER_GROUP_ID");
+        var start = new ProcessStartInfo("dotnet")
         {
-            if (!sample.HasExited)
-                sample.Kill(entireProcessTree: true);
-            await sample.WaitForExitAsync();
+            WorkingDirectory = Path.GetDirectoryName(dll)!, UseShellExecute = false,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        start.ArgumentList.Add(dll);
+        foreach (var key in start.Environment.Keys.Where(key => key.StartsWith("E2E_", StringComparison.Ordinal)).ToArray())
+            start.Environment.Remove(key);
+        var values = new Dictionary<string, string>
+        {
+            ["ASPNETCORE_ENVIRONMENT"] = "Development", ["ASPNETCORE_URLS"] = url,
+            ["Kestrel__Endpoints__Https__Url"] = url,
+            ["Kestrel__Certificates__Default__Path"] = Required("E2E_HTTPS_PFX_PATH"),
+            ["Kestrel__Certificates__Default__Password"] = Required("E2E_HTTPS_PFX_PASSWORD"),
+            ["AzureAd__Instance"] = "https://login.microsoftonline.com/", ["AzureAd__TenantId"] = tenant,
+            ["AzureAd__ClientId"] = isApi ? apiId : Required("E2E_CLIENT_ID"),
+            ["AzureAd__ClientSecret"] = "", ["AzureAd__CallbackPath"] = "/signin-oidc",
+            ["AzureAd__AllowedTenants__0"] = tenant,
+            ["AzureAd__ClientCredentials__0__SourceType"] = "StoreWithThumbprint",
+            ["AzureAd__ClientCredentials__0__ClientSecret"] = "",
+            ["AzureAd__ClientCredentials__0__CertificateStorePath"] = "CurrentUser/My",
+            ["AzureAd__ClientCredentials__0__CertificateThumbprint"] = Required("E2E_CERTIFICATE_THUMBPRINT"),
+            ["DownstreamApi__BaseUrl"] = "https://graph.microsoft.com/v1.0",
+            ["DownstreamApi__GraphApiUrl"] = "https://graph.microsoft.com/v1.0",
+            ["DownstreamApi__Scopes"] = isApi ? "User.Read.All" : scenario == "roles" ? "User.Read User.ReadBasic.All" : "User.Read",
+            ["GraphAPI__BaseUrl"] = "https://graph.microsoft.com/v1.0", ["GraphAPI__Scopes"] = "User.Read",
+            ["GraphApiUrl"] = "https://graph.microsoft.com",
+            ["TodoList__Scopes__0"] = $"api://{apiId}/ToDoList.ReadWrite",
+            ["TodoList__Scopes__1"] = $"api://{apiId}/ToDoList.Read",
+            ["TodoList__BaseUrl"] = ApiUrl + "/", ["TodoList__RelativePath"] = "api/todolist",
+            ["TodoList__TodoListServiceAppId"] = apiId,
+            ["TodoList__TodoListServiceScope"] = $"api://{apiId}/ToDoList.ReadWrite",
+            ["TodoList__TodoListBaseAddress"] = ApiUrl + "/",
+            ["TodoList__AdminConsentRedirectApi"] = ApiUrl + "/api/Home",
+            ["RedirectUri"] = SampleUrl + "/",
+            ["Groups__GroupAdmin"] = scenario == "groups-member" ? groupMember : groupAdmin,
+            ["Groups__GroupMember"] = scenario == "groups-member" ? groupAdmin : groupMember,
+            ["AzureAd__Groups__GroupAdmin"] = groupAdmin, ["AzureAd__Groups__GroupMember"] = groupMember,
+            ["Logging__LogLevel__Default"] = "Warning"
+        };
+        foreach (var value in values) start.Environment[value.Key] = value.Value;
+        return new RunningSample(start);
+    }
+
+    private static async Task WaitForReadyAsync(RunningSample sample, HttpClient http, string url, HttpStatusCode expected)
+    {
+        for (var attempt = 0; attempt < 30; attempt++)
+        {
+            if (sample.Process.HasExited)
+                throw new XunitException($"Sample exited during startup with code {sample.Process.ExitCode}; application output is withheld to protect authentication data.");
+            try
+            {
+                using var response = await http.GetAsync(url);
+                if (response.StatusCode == expected) return;
+            }
+            catch (HttpRequestException) when (!sample.Process.HasExited) { }
+            catch (TaskCanceledException) when (!sample.Process.HasExited) { }
+            await Task.Delay(1000);
+        }
+        throw new XunitException("Sample did not become ready within the bounded startup window.");
+    }
+
+    private static async Task AssertAccessDeniedAsync(IBrowserContext context, string path)
+    {
+        var response = await context.APIRequest.GetAsync(SampleUrl + path, new() { MaxRedirects = 0 });
+        try
+        {
+            Assert.Equal(302, response.Status);
+            Assert.True(response.Headers.TryGetValue("location", out var location) &&
+                Uri.TryCreate(new Uri(SampleUrl), location, out var denied) &&
+                denied.GetLeftPart(UriPartial.Authority) == SampleUrl && denied.AbsolutePath.Contains("AccessDenied", StringComparison.Ordinal),
+                "The authenticated request did not reach the application's access-denied boundary.");
+        }
+        finally { await response.DisposeAsync(); }
+    }
+
+    private static async Task VerifyTodoAsync(IPage page, bool anyOrg, string userName)
+    {
+        var title = "live-e2e-" + Guid.NewGuid().ToString("N");
+        var updated = title + "-updated";
+        var listed = await page.GotoAsync(SampleUrl + "/TodoList");
+        Assert.True(listed?.Status == 200, "The real delegated Todo API read did not return HTTP 200.");
+        var response = await page.GotoAsync(SampleUrl + "/TodoList/Create");
+        Assert.True(response?.Status == 200, "The real Todo create flow, including any downstream Graph OBO call, did not return HTTP 200.");
+        await page.Locator("#Title").FillAsync(title);
+        if (anyOrg)
+            await page.Locator("#AssignedTo").SelectOptionAsync(new SelectOptionValue { Label = userName });
+        await page.GetByRole(AriaRole.Button, new() { Name = "Create", Exact = true }).ClickAsync();
+        var row = page.Locator("tr").Filter(new() { HasText = title })
+            .Filter(new() { Has = page.GetByRole(AriaRole.Link, new() { Name = "Edit", Exact = true }) });
+        await Assertions.Expect(row).ToHaveCountAsync(1);
+        await row.GetByRole(AriaRole.Link, new() { Name = "Edit", Exact = true }).ClickAsync();
+        await page.Locator("#Title").FillAsync(updated);
+        await page.GetByRole(AriaRole.Button, new() { Name = "Save", Exact = true }).ClickAsync();
+        row = page.Locator("tr").Filter(new() { HasText = updated })
+            .Filter(new() { Has = page.GetByRole(AriaRole.Link, new() { Name = "Delete", Exact = true }) });
+        await Assertions.Expect(row).ToHaveCountAsync(1);
+        await row.GetByRole(AriaRole.Link, new() { Name = "Delete", Exact = true }).ClickAsync();
+        await page.GetByRole(AriaRole.Button, new() { Name = "Delete", Exact = true }).ClickAsync();
+        await Assertions.Expect(page.Locator("tr").Filter(new() { HasText = updated })).ToHaveCountAsync(0);
+    }
+
+    private sealed class RunningSample : IDisposable
+    {
+        public Process Process { get; }
+        public RunningSample(ProcessStartInfo start)
+        {
+            Process = System.Diagnostics.Process.Start(start) ?? throw new XunitException("The sample process could not be started.");
+            Process.OutputDataReceived += (_, _) => { };
+            Process.ErrorDataReceived += (_, _) => { };
+            Process.BeginOutputReadLine();
+            Process.BeginErrorReadLine();
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (!Process.HasExited) Process.Kill(entireProcessTree: true);
+                if (!Process.WaitForExit(10000)) throw new XunitException("The session-owned sample process did not exit after termination.");
+            }
+            finally { Process.Dispose(); }
         }
     }
 }

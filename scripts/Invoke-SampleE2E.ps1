@@ -18,7 +18,14 @@ try {
 
 $testAssembly = Join-Path $ArtifactDirectory 'tests\SignInSmokeTests.dll'
 $sampleRoot = Join-Path $ArtifactDirectory 'sample'
-foreach ($path in @($testAssembly, (Join-Path $sampleRoot 'oidc\WebApp-OpenIDConnect-DotNet.dll'), (Join-Path $sampleRoot 'graph\CallMSGraph.dll'))) {
+$assemblies = @(
+    'oidc\WebApp-OpenIDConnect-DotNet.dll', 'graph\CallMSGraph.dll',
+    'todo-myorg\TodoListClient.dll', 'api-myorg\TodoListService.dll',
+    'todo-anyorg\ToDoListClient.dll', 'api-anyorg\ToDoListService.dll',
+    'roles\WebApp-OpenIDConnect-DotNet.dll', 'groups\WebApp-OpenIDConnect-DotNet.dll',
+    'multi-api\WebApp-OpenIDConnect-DotNet.dll', 'hybrid\2-5-HybridFlow.dll', 'bff\CallGraphBFF.dll'
+)
+foreach ($path in @($testAssembly) + @($assemblies | ForEach-Object { Join-Path $sampleRoot $_ })) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw 'The published sample/test artifact is missing.' }
 }
 New-Item -ItemType Directory -Path $ResultsDirectory -Force | Out-Null
@@ -81,14 +88,14 @@ try {
     $roots.Add($httpsTrustCertificate)
     $rootAdded = $true
 
-    Write-Host 'Localhost HTTPS trust configured. Starting the two live sample tests.'
+    Write-Host 'Localhost HTTPS trust configured. Starting ten live cases across eleven sample projects.'
     $env:E2E_SAMPLE_ROOT = $sampleRoot
     $env:E2E_HTTPS_PFX_PATH = $httpsPath
     $env:E2E_HTTPS_PFX_PASSWORD = $httpsPassword
     & dotnet test $testAssembly --filter 'Category=Live' --logger 'trx;LogFileName=live.trx' --results-directory $ResultsDirectory -- RunConfiguration.TreatNoTestsAsError=true
     if ($LASTEXITCODE -ne 0) { throw 'A live sample test failed. See the sanitized test-stage failure in Azure DevOps.' }
     Assert-SampleE2EResult -Path $resultPath
-    Write-Host 'PASS: two real certificate-backed sample tests: MyOrg sign-in and Microsoft Graph profile. SQL persistence and other scenarios: NOT RUN.'
+    Write-Host 'PASS: ten live certificate-backed cases: sign-in, Graph, both Todo client/API CRUD flows including AnyOrg OBO, role/group authorization, hybrid server profile and BFF. SQL, cross-tenant onboarding, ARM/Blob and SPA-specific paths: NOT RUN.'
 } finally {
     Write-Host 'Removing test certificates and the temporary localhost HTTPS PFX.'
     if ($null -ne $bytes) { [Array]::Clear($bytes, 0, $bytes.Length) }

@@ -114,12 +114,12 @@ schedule, initial-task automation or production activation is supplied here.
 ### Manual Azure DevOps E2E Pilot
 
 The branch-only pipeline in `build/azure-pipelines-sample-e2e.yml` is separate
-from maintenance builds. It has no push/PR triggers and opens no PR. The initial
-pilot builds `1-WebApp-OIDC/1-1-MyOrg`, `2-WebApp-graph-user/2-1-Call-MSGraph`
-and `UiTests/SignInSmokeTests`, validates the required published assemblies
-(including the Graph project's explicit `CallMSGraph.dll` output), runs offline
-checks, and publishes non-secret binaries. Artifact checks run before any lab
-credentials are retrieved. It does not claim coverage of the other eleven applications.
+from maintenance builds. It has no push/PR triggers and opens no PR. It builds
+eleven retained sample projects and `UiTests/SignInSmokeTests`, validates every
+required assembly, runs offline and functional checks, and publishes non-secret
+binaries. BFF uses Release build output for backend tests without installing or
+publishing its SPA. Artifact checks run before any lab credentials are retrieved.
+The SQL-dependent projects and the explicitly listed complex paths remain untested.
 
 In IdentityDivision / IDDP, create a pipeline using the existing GitHub repository,
 select the pilot branch and **Existing Azure Pipelines YAML file**, and select the
@@ -145,13 +145,30 @@ Do not enable fork triggers or bypass existing organizational requirements.
 
 Provisioning is an explicitly authorized administrator operation, not a pipeline
 runtime permission. Use the new
-`IdentitySamples-Test-WebClient` registration, not existing MSAL applications:
+`IdentitySamples-Test-WebClient` and `IdentitySamples-Test-WebApi` registrations,
+not existing MSAL applications:
 
 - Register `https://localhost:44321/signin-oidc` as a **Web** redirect and upload
   the dedicated `IdentitySamples-Test-Auth` public certificate.
 - Pre-consent the sign-in scopes requested by the sample for the lab user/tenant
   so that first use does not stop at an interactive consent prompt. The runtime
   pipeline identity must not have directory provisioning or consent privileges.
+- Expose `ToDoList.Read` and `ToDoList.ReadWrite` on the isolated API, request them
+  from the isolated web client, and consent them for the dedicated test user.
+  Both registrations use the existing authentication certificate; the API uses it
+  for real Graph OBO in the AnyOrg scenario.
+- Add `User.ReadBasic.All` and `GroupMember.Read.All` to the web client's delegated
+  Graph permissions, and `User.Read.All` to the API's delegated Graph permissions.
+  The former support role/group examples; the latter supports the AnyOrg create
+  page's enabled-user dropdown through OBO. Additional consent is restricted to
+  the dedicated test user (`Principal`), not tenant-wide `AllPrincipals`.
+- Add a `UserReaders` app role to the isolated web client and assign only the
+  dedicated user. Do not assign `DirectoryViewers`: its route must be denied.
+  Enable security-group claims on this test registration. Create two isolated,
+  assigned security groups; put the dedicated user in only the admin fixture group.
+  For the member-denial case, swap the two configured authorization-group IDs:
+  the same real membership now satisfies only the configured member role.
+  This avoids another user/password or writes during pipeline execution.
 - Grant the pipeline identity access only to the dedicated test vault. The
   `AzureKeyVault@2` task needs secret Get/List access; fetching the certificate's
   backing secret/PFX requires secret access, not just public certificate access.
@@ -170,7 +187,8 @@ runtime permission. Use the new
   prerequisites administratively; do not weaken tenant-wide policies.
 
 Queue the same branch with `runLiveTests=true` and supply `azureServiceConnection`,
-`keyVaultName`, `tenantId`, `clientId`, and the certificate's 40-character
+`keyVaultName`, `tenantId`, `clientId`, `apiClientId`, `adminGroupId`,
+`memberGroupId`, and the certificate's 40-character
 `certificateThumbprint`. These parameters are non-secret. Never place passwords,
 PFX contents or private keys in YAML, parameters, appsettings, commits or artifacts.
 
@@ -181,24 +199,40 @@ Microsoft-hosted Windows agent. The agent must be elevated: only the localhost
 public certificate is trusted in LocalMachine/Root, avoiding the interactive
 Windows confirmation for CurrentUser/Root. HTTPS validation remains enabled.
 Sanitized phase messages identify certificate-setup stalls without logging secrets.
-It runs two real anonymous-challenge / certificate-backed code-redemption
-tests: the basic MyOrg page and the Graph sample's `/Home/Profile` page. The Graph
-test checks the returned user principal name and a valid object ID, rather than
-treating an HTTP 200 or the login page as Graph success. No mailbox/license is
-required for these two tests. It removes its certificates and temporary HTTPS PFX in
+It runs ten live cases against eleven projects. Every sign-in uses real Entra
+and certificate-backed code redemption; no identity or downstream HTTP is mocked
+in these cases:
+
+| Live case | Required behavior |
+| --- | --- |
+| MyOrg OIDC | Anonymous challenge and authenticated protected page |
+| Graph web app | Real profile with matching test-user principal name and valid object ID |
+| MyOrg Todo client + API | Anonymous API rejection and browser create/read/update/delete through real delegated tokens |
+| AnyOrg Todo client + API | Same CRUD in the approved lab tenant, plus real Graph OBO for the create-page user dropdown |
+| Roles | Real `UserReaders` claim, allowed Graph basic directory read, and denied `DirectoryViewers` route |
+| Groups: admin | Real isolated group claim and allowed admin route |
+| Groups: configured member | Same real membership mapped to member, with the admin route denied |
+| Multi-API web app | Real sign-in and Graph REST profile matching the dedicated user |
+| Hybrid flow | Real sign-in and protected server-rendered profile |
+| BFF backend | Real cookie/cache validation, anonymous API rejection and authenticated Graph profile matching the dedicated user |
+
+Todo API stores remain the samples' existing in-memory implementations: no database
+is provisioned. AnyOrg is tested with the approved tenant, not cross-tenant onboarding.
+No mailbox/license is required. The runner removes its certificates and temporary HTTPS PFX in
 a finally block; use disposable agents because forced job termination can
-interrupt cleanup. The test stops only its own sample process.
+interrupt cleanup. Tests stop only their own sample/client/API processes.
 
 No sample settings or package versions are rewritten. User credentials are not
 passed to the sample process. Test output contains no browser traces, screenshots,
 page HTML, raw application logs or Playwright exception details. Authentication
 failures report only a fixed classification or an AADSTS error code, not the
 surrounding page text or credentials. TRX publication
-disables attachments, and the runner requires exactly two executed, passing live
-test. Missing configuration, zero discovered tests, skipped tests or failed
-sign-in cannot produce a live success. This pilot does not test Graph contacts,
-sign-out, SQL persistence, cross-tenant sign-in, authorization roles/groups or the
-other sample scenarios. Extend coverage before calling the full catalog validated.
+disables attachments, and the runner requires exactly ten executed, passing live
+cases. Missing configuration, a stale two-test pilot result, zero discovered tests,
+skipped tests or failed sign-in cannot produce a live success. Graph contacts,
+sign-out, SQL persistence, cross-tenant onboarding, group overage, `DirectoryViewers`
+Graph operations, ARM/Blob calls and hybrid/BFF SPA-specific browser/token behavior
+remain NOT RUN. The ten cases do not represent every route in the full catalog.
 
 Offline runner checks require only PowerShell 7:
 
@@ -220,7 +254,7 @@ supply API identities; web tests complete the sample's OIDC callback against
 mocked identity-provider HTTP responses, populating its real token cache and cookie.
 OIDC middleware metadata is static and external
 HTTP transports are replaced with a strict handler: only explicitly configured
-synthetic Graph responses are accepted; unexpected requests fail the test.
+synthetic identity-provider and Graph responses are accepted; unexpected requests fail the test.
 These checks do not use lab credentials, provision dependencies or complete live
 Entra authentication.
 
@@ -243,10 +277,10 @@ configuration and package versions are not rewritten.
 
 The SQL token-cache and SQL tenant-onboarding examples remain outside this
 functional matrix: no SQL service is provisioned and their database behavior is
-not represented as tested. External identity providers, cross-tenant onboarding,
-SPA browser behavior, positive role-based Graph directory access, downstream
-client/OBO token acquisition and ARM/Blob calls are also not validated by these
-mocked checks. They must not be reported as live E2E coverage.
+not represented as tested. These fast functional checks supplement, rather than
+replace, the live cases above. External identity providers, cross-tenant onboarding,
+SPA-specific behavior and ARM/Blob calls remain outside the exercised paths; they
+must not be reported as validated merely because application sign-in passes.
 
 The lab user's sign-in/password policies and any test-user group exemptions must
 be approved and configured by the lab owner. The pipeline does not create MFA or
