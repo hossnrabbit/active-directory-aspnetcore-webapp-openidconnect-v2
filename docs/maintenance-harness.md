@@ -261,7 +261,7 @@ Entra authentication.
 | Sample project | Functional checks |
 | --- | --- |
 | MyOrg Todo service | Anonymous/invalid-signature rejection, scope enforcement, read/write CRUD |
-| AnyOrg Todo service | Same API checks using the sample's existing in-memory database |
+| AnyOrg Todo service | Same API checks using the sample's existing in-memory database, plus the Graph OBO scope-configuration regression |
 | MyOrg and AnyOrg Todo clients | Sign-in challenge and authenticated landing-page rendering |
 | Roles | Authenticated home and denial of directory-user access without the required role |
 | Groups | Authenticated home, member denial and administrator-group access to the admin area |
@@ -269,7 +269,7 @@ Entra authentication.
 | Hybrid flow | Sign-in challenge and server-rendered protected profile; SPA token exchange/contacts are not run |
 | BFF | Login/account endpoints, anonymous profile rejection and profile returned through mocked Graph HTTP |
 
-The runner requires all 29 functional tests to execute and pass, with a separate
+The runner requires all 30 functional tests to execute and pass, with a separate
 TRX per project. Projects run sequentially in separate test processes because
 several samples intentionally share an assembly name. `SampleScenario` and
 `SampleProject` are supplied by the runner's fixed case list; normal sample

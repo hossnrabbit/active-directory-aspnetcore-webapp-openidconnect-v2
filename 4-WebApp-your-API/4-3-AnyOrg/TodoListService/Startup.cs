@@ -30,7 +30,11 @@ namespace ToDoListService
             services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                 .AddMicrosoftIdentityWebApi(Configuration)
                 .EnableTokenAcquisitionToCallDownstreamApi()
-                .AddMicrosoftGraph(Configuration.GetSection("DownstreamApi"))
+                .AddMicrosoftGraph(options =>
+                {
+                    Configuration.GetSection("DownstreamApi").Bind(options);
+                    options.Scopes = Configuration.GetValue<string>("DownstreamApi:Scopes")?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                })
                 .AddInMemoryTokenCaches();
 
             //get list of allowed tenants from configuration

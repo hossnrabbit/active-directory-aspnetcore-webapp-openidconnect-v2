@@ -68,7 +68,12 @@ public sealed class SampleApplication : WebApplicationFactory<SampleEntry>
             ["AzureAd:CallbackPath"] = "/signin-oidc",
             ["AzureAd:AllowedTenants:0"] = Tenant,
             ["DownstreamApi:BaseUrl"] = "https://graph.microsoft.com/v1.0",
-            ["DownstreamApi:Scopes"] = "User.Read",
+            ["DownstreamApi:Scopes"] =
+#if FUNCTIONAL_API_ANYORG
+                "User.Read.All",
+#else
+                "User.Read",
+#endif
             ["GraphAPI:BaseUrl"] = "https://graph.microsoft.com/v1.0",
             ["GraphAPI:Scopes"] = "User.Read",
             ["Groups:GroupAdmin"] = AdminGroup,
