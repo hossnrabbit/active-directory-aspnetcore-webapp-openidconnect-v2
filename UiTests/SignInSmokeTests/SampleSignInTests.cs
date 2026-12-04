@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -51,6 +52,13 @@ public class SampleSignInTests
     [InlineData("More information required synthetic-user synthetic-password synthetic-token", "Entra requires security-information registration or additional verification; it is not bypassed.")]
     public void AuthenticationDiagnosticsDoNotEchoPageContents(string visibleText, string expected) =>
         Assert.Equal(expected, DescribeAuthenticationFailure(visibleText));
+
+    [Theory]
+    [Trait("Category", "Offline")]
+    [InlineData("synthetic-user synthetic-password AADSTS65001 synthetic-token", "AADSTS65001")]
+    [InlineData("Microsoft.Graph.Models.ODataErrors.ODataError: synthetic-user synthetic-password synthetic-token", "ODataError")]
+    public void ApplicationDiagnosticsOnlyExposeAllowlistedClassifications(string line, string expected) =>
+        Assert.Equal(expected, string.Join(", ", ClassifyApplicationOutput(line)));
 
     [Theory]
     [Trait("Category", "Live")]
@@ -189,7 +197,7 @@ public class SampleSignInTests
             else if (scenario.StartsWith("todo-", StringComparison.Ordinal))
             {
                 stage = "checking real delegated API CRUD" + (scenario == "todo-anyorg" ? " and Graph OBO" : "");
-                await VerifyTodoAsync(page, scenario == "todo-anyorg", userName);
+                await VerifyTodoAsync(page, scenario == "todo-anyorg", userName, api!);
             }
             else if (scenario == "roles")
             {
@@ -279,7 +287,7 @@ public class SampleSignInTests
         var values = new Dictionary<string, string>
         {
             ["ASPNETCORE_ENVIRONMENT"] = "Development", ["ASPNETCORE_URLS"] = url,
-            ["Kestrel__Endpoints__Https__Url"] = url,
+            [$"Kestrel__Endpoints__{(directory == "api-myorg" ? "Http" : "Https")}__Url"] = url,
             ["Kestrel__Certificates__Default__Path"] = Required("E2E_HTTPS_PFX_PATH"),
             ["Kestrel__Certificates__Default__Password"] = Required("E2E_HTTPS_PFX_PASSWORD"),
             ["AzureAd__Instance"] = "https://login.microsoftonline.com/", ["AzureAd__TenantId"] = tenant,
@@ -317,7 +325,7 @@ public class SampleSignInTests
         for (var attempt = 0; attempt < 30; attempt++)
         {
             if (sample.Process.HasExited)
-                throw new XunitException($"Sample exited during startup with code {sample.Process.ExitCode}; application output is withheld to protect authentication data.");
+                throw new XunitException($"Sample exited during startup with code {sample.Process.ExitCode}; classified diagnostics: {sample.Diagnostics}. Raw application output is withheld.");
             try
             {
                 using var response = await http.GetAsync(url);
@@ -332,26 +340,38 @@ public class SampleSignInTests
 
     private static async Task AssertAccessDeniedAsync(IBrowserContext context, string path)
     {
-        var response = await context.APIRequest.GetAsync(SampleUrl + path, new() { MaxRedirects = 0 });
+        using var handler = new HttpClientHandler { AllowAutoRedirect = false };
         try
         {
-            Assert.Equal(302, response.Status);
-            Assert.True(response.Headers.TryGetValue("location", out var location) &&
-                Uri.TryCreate(new Uri(SampleUrl), location, out var denied) &&
-                denied.GetLeftPart(UriPartial.Authority) == SampleUrl && denied.AbsolutePath.Contains("AccessDenied", StringComparison.Ordinal),
-                "The authenticated request did not reach the application's access-denied boundary.");
+            foreach (var cookie in await context.CookiesAsync())
+            {
+                if (cookie.Domain == "localhost" && cookie.Secure)
+                    handler.CookieContainer.Add(new Uri(SampleUrl), new Cookie(cookie.Name, cookie.Value, cookie.Path)
+                    {
+                        Secure = true, HttpOnly = cookie.HttpOnly
+                    });
+            }
         }
-        finally { await response.DisposeAsync(); }
+        catch (CookieException) { throw new XunitException("The secure sample cookies could not be transferred; cookie contents are withheld."); }
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+        using var response = await http.GetAsync(SampleUrl + path);
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        var denied = response.Headers.Location;
+        if (denied is not null && !denied.IsAbsoluteUri) denied = new Uri(new Uri(SampleUrl), denied);
+        Assert.True(denied is not null && denied.GetLeftPart(UriPartial.Authority) == SampleUrl &&
+            denied.AbsolutePath.Contains("AccessDenied", StringComparison.Ordinal),
+            "The authenticated request did not reach the application's access-denied boundary.");
     }
 
-    private static async Task VerifyTodoAsync(IPage page, bool anyOrg, string userName)
+    private static async Task VerifyTodoAsync(IPage page, bool anyOrg, string userName, RunningSample api)
     {
         var title = "live-e2e-" + Guid.NewGuid().ToString("N");
         var updated = title + "-updated";
         var listed = await page.GotoAsync(SampleUrl + "/TodoList");
         Assert.True(listed?.Status == 200, "The real delegated Todo API read did not return HTTP 200.");
         var response = await page.GotoAsync(SampleUrl + "/TodoList/Create");
-        Assert.True(response?.Status == 200, "The real Todo create flow, including any downstream Graph OBO call, did not return HTTP 200.");
+        Assert.True(response?.Status == 200,
+            $"The real Todo create flow did not return HTTP 200 (actual {response?.Status}); classified API diagnostics: {api.Diagnostics}.");
         await page.Locator("#Title").FillAsync(title);
         if (anyOrg)
             await page.Locator("#AssignedTo").SelectOptionAsync(new SelectOptionValue { Label = userName });
@@ -370,16 +390,39 @@ public class SampleSignInTests
         await Assertions.Expect(page.Locator("tr").Filter(new() { HasText = updated })).ToHaveCountAsync(0);
     }
 
+    private static IEnumerable<string> ClassifyApplicationOutput(string line)
+    {
+        foreach (Match code in Regex.Matches(line, @"\b(?:AADSTS[0-9]{5,9}|ID[WX][0-9]{4,8})\b"))
+            yield return code.Value;
+        foreach (var classification in new[]
+        {
+            "ODataError", "MsalServiceException", "MsalUiRequiredException", "MicrosoftIdentityWebChallengeUserException",
+            "HttpRequestException", "InvalidOperationException", "AddressInUseException",
+            "Insufficient privileges", "Unsupported query", "Authorization_RequestDenied", "Forbidden", "Unauthorized"
+        })
+            if (line.Contains(classification, StringComparison.OrdinalIgnoreCase))
+                yield return classification;
+    }
+
     private sealed class RunningSample : IDisposable
     {
         public Process Process { get; }
+        private readonly ConcurrentDictionary<string, byte> diagnostics = new();
+        public string Diagnostics => diagnostics.IsEmpty ? "none" : string.Join(", ", diagnostics.Keys.Order(StringComparer.Ordinal));
         public RunningSample(ProcessStartInfo start)
         {
             Process = System.Diagnostics.Process.Start(start) ?? throw new XunitException("The sample process could not be started.");
-            Process.OutputDataReceived += (_, _) => { };
-            Process.ErrorDataReceived += (_, _) => { };
+            Process.OutputDataReceived += (_, args) => Record(args.Data);
+            Process.ErrorDataReceived += (_, args) => Record(args.Data);
             Process.BeginOutputReadLine();
             Process.BeginErrorReadLine();
+        }
+
+        private void Record(string? line)
+        {
+            if (line is null) return;
+            foreach (var classification in ClassifyApplicationOutput(line))
+                diagnostics.TryAdd(classification, 0);
         }
 
         public void Dispose()

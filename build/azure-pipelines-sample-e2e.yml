@@ -193,7 +193,7 @@ stages:
                         SecretsFilter: IdentitySamples-Test-Auth,IdentitySamples-Test-UserName,IdentitySamples-Test-UserPassword
                         RunAsPreJob: false
                     - task: PowerShell@2
-                      displayName: Run certificate-backed sign-in and Graph profile tests
+                      displayName: Run ten live certificate-backed sample flows
                       inputs:
                         pwsh: true
                         filePath: scripts\Invoke-SampleE2E.ps1
