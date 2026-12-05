@@ -28,6 +28,31 @@ function Get-MaintenanceCatalog {
     return $catalog
 }
 
+function Get-MaintenanceEvidenceContext {
+    param(
+        [string] $BaseRef = 'origin/master',
+        [string] $RepositoryRoot = (Split-Path $PSScriptRoot -Parent)
+    )
+
+    $commits = @(& git -C $RepositoryRoot rev-list --reverse --first-parent "${BaseRef}..HEAD")
+    if ($LASTEXITCODE -ne 0) {
+        throw 'SETUP_BLOCKED: cannot identify the original update commit; full branch history is required.'
+    }
+    if (!$commits.Count) {
+        $head = & git -C $RepositoryRoot rev-parse --verify HEAD
+        if ($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[a-f0-9]{40}$') { throw 'SETUP_BLOCKED: trusted setup commit is missing.' }
+        & git -C $RepositoryRoot merge-base --is-ancestor $head $BaseRef
+        if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: setup is not on the trusted default branch.' }
+        return [ordered]@{ anchor = $head; baseline = $head }
+    }
+    $anchor = $commits[0]
+    $baseline = & git -C $RepositoryRoot rev-parse --verify "${anchor}^"
+    if ($LASTEXITCODE -ne 0 -or $baseline -cnotmatch '^[a-f0-9]{40}$') { throw 'SETUP_BLOCKED: original update baseline is missing.' }
+    & git -C $RepositoryRoot merge-base --is-ancestor $baseline $BaseRef
+    if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: original baseline is not an ancestor of the trusted default branch.' }
+    [ordered]@{ anchor = $anchor; baseline = $baseline }
+}
+
 function Get-MaintenanceEvidenceKey {
     param(
         [Parameter(Mandatory)][string] $Branch,
