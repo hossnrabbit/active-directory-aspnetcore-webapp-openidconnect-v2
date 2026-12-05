@@ -10,7 +10,7 @@ function fixture() {
     user: { login: implementer }, base: { ref: 'master', repo: { full_name: repository } },
     head: { sha: head, ref: 'copilot/test-upgrade', repo: { full_name: repository } } },
   actor: 'maintainer', permission: 'write', tasks: [], comments: [], runs: [],
-  checks: ['validate-harness', 'build-retained-applications'].map((name, index) =>
+  checks: ['validate-harness', 'build-retained-applications', 'IdentitySamples-AspNetCore-WebApp-OIDC-E2E'].map((name, index) =>
     ({ name, id: index + 1, status: 'completed', conclusion: 'success' })),
   reviews: [{ id: 1, user: { login: reviewer }, commit_id: head, state: 'COMMENTED' }],
   threads: [{ isResolved: false, comments: { nodes: [
@@ -114,6 +114,7 @@ function fakeApi(data, changeHead = false) {
         ({ ...thread, comments: { ...thread.comments, pageInfo: { hasNextPage: false } } })) }
     } } } };
     if (endpoint.includes('/check-runs')) return { total_count: data.checks.length, check_runs: data.checks };
+    if (endpoint.includes('/statuses?')) return data.statuses || [];
     if (endpoint.includes('/actions/runs?')) return { total_count: data.runs.length, workflow_runs: data.runs };
     if (endpoint.startsWith('agents/')) return { tasks: data.tasks };
     if (endpoint.endsWith('/rerun-failed-jobs')) { writes.push({ endpoint, payload }); return null; }
@@ -129,6 +130,21 @@ function fakeApi(data, changeHead = false) {
   };
   return { api, writes };
 }
+
+test('waits for pending E2E commit status, repairs failure and accepts verified success', () => {
+  const data = fixture();
+  data.threads = [];
+  data.checks = data.checks.filter(check => check.name !== 'IdentitySamples-AspNetCore-WebApp-OIDC-E2E');
+  data.statuses = [{ id: 100, context: 'IdentitySamples-AspNetCore-WebApp-OIDC-E2E', state: 'pending' }];
+  const { api } = fakeApi(data);
+  assert.equal(reconcile(api, 3).state, 'WAIT');
+  data.statuses[0].state = 'failure';
+  const failed = reconcile(api, 3);
+  assert.equal(failed.state, 'REPAIR');
+  assert.ok(failed.body.includes('IdentitySamples-AspNetCore-WebApp-OIDC-E2E'));
+  data.statuses[0].state = 'success';
+  assert.equal(reconcile(api, 3).state, 'REVIEWED');
+});
 
 test('dry check never publishes; explicit dispatch writes just the repair request', () => {
   const { api, writes } = fakeApi(fixture());

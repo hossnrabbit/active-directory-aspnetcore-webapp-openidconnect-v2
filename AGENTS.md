@@ -142,11 +142,14 @@ require discovery; do not make empty PRs or force unrelated code churn.
 
 ## Validation And Handoff
 
-The separate manual Azure DevOps pilot in build/azure-pipelines-sample-e2e.yml
+The automatic Azure DevOps PR pipeline in build/azure-pipelines-sample-e2e.yml
 is documented in docs/maintenance-harness.md. Its protected live stage is an
 explicitly approved hosted operation, not authority for release-maintenance
 agents to retrieve credentials, provision resources or run local sign-in.
 Its offline runner checks in scripts/Test-SampleE2E.ps1 require no lab access.
+Await the current-head IdentitySamples-AspNetCore-WebApp-OIDC-E2E status as well
+as maintenance validation. Its protected hosted run must pass all ten offline,
+thirty functional and ten live cases; agent-local checks are not substitutes.
 
 Run scripts/Test-Maintenance.ps1, then scripts/Validate-Maintenance.ps1 with
 -CoordinatedManifest $env:MAINTENANCE_COORDINATED_MANIFEST -Build on the approved
@@ -169,9 +172,9 @@ Use a short PR title listing only changed SDKs/packages and versions, for exampl
 relevant exact-source links, actual checks and unresolved compatibility/test gaps.
 Keep detailed discovery evidence in the description only when necessary; do not
 append original prompts, execution transcripts or repeated review-status updates.
-Create the initial maintenance PR inside
-Azure-Samples/active-directory-aspnetcore-webapp-openidconnect-v2 against
-master from its own branch, then reuse it for all repair cycles.
+Create the initial maintenance PR inside this repository against master from its
+own branch, then reuse it for all repair cycles. This fork is the authorized
+destination; do not publish upstream.
 Never push directly to master or add maintenance changes to a cleanup PR.
 Human execution approval and human merge approval remain separate requirements.
 Only this repository is authorized. Never create tasks or PRs in docs-code/console repos.

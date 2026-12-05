@@ -79,7 +79,11 @@ node .github/scripts/maintenance-review-loop.cjs PR_NUMBER --watch
 ```
 
 The controller reads trusted master code, not PR code, and observes native PR and
-agent-session events. It restricts work to opted-in same-repository copilot/
+agent-session events. It also requires the current-head
+`IdentitySamples-AspNetCore-WebApp-OIDC-E2E` commit status, which reports the
+ten offline, thirty functional and ten protected live cases. Pending or failed
+sample validation cannot be treated as a completed maintenance update.
+It restricts work to opted-in same-repository copilot/
 branches targeting master. It never approves workflows or merges PRs. It strips
 only GitHub's generated description suffix after the agent finishes, preserving
 the agent-written evidence and opt-in marker. It posts no redundant status comments.

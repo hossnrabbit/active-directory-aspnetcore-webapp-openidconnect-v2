@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       pull_request:
-        description: Opted-in maintenance PR number in the test fork
+        description: Opted-in maintenance PR number targeting master in this fork
         required: true
         type: string
 
@@ -17,13 +17,13 @@ concurrency:
 
 jobs:
   review-and-repair:
-    if: github.repository == 'hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2' && github.actor == 'hossnrabbit'
+    if: github.repository == 'hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2' && github.actor == 'hossnrabbit' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 100
     steps:
       - uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3.7.0
         with:
-          ref: test/idweb-harness-e2e
+          ref: master
           persist-credentials: false
       - name: Require supported agent authentication
         env:

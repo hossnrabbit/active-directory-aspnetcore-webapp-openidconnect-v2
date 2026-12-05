@@ -43,7 +43,7 @@ Verify native automatic review is enabled for the base branch, including drafts 
 new pushes. Report unavailable configuration or review as pending, not approval.
 Missing original evidence or required build checks still means BLOCKED/PARTIAL.
 Report NOT RUN for live authentication and unexecuted tests.
-Create the initial fork-only PR targeting test/idweb-harness-e2e and reuse it for repairs;
+Create the initial same-repository PR targeting master and reuse it for repairs;
 never append to a cleanup PR, merge, enable auto-merge or alter workflow approvals.
 Use a short title listing changed SDKs/packages and versions. Put the concise change
 summary, source evidence, checks and remaining gaps in the PR description only.

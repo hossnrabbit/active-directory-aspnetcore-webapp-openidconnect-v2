@@ -1,12 +1,12 @@
 const { execFileSync, spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 
-const repository = 'Azure-Samples/active-directory-aspnetcore-webapp-openidconnect-v2';
+const repository = 'hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2';
 const baseBranch = 'master';
 const optIn = '<!-- maintenance-autonomy:v1 -->';
 const reviewer = 'copilot-pull-request-reviewer[bot]';
 const implementer = 'copilot-swe-agent[bot]';
-const requiredChecks = ['validate-harness', 'build-retained-applications'];
+const requiredChecks = ['validate-harness', 'build-retained-applications', 'IdentitySamples-AspNetCore-WebApp-OIDC-E2E'];
 const maxCiAttempts = 3;
 const marker = /<!-- maintenance-repair:v1 head=([a-f0-9]{40}) cycle=([1-3]) -->/;
 const isBot = (login, expected) => login === expected || login === expected.replace(/\[bot\]$/, '');
@@ -147,12 +147,19 @@ function snapshot(api, number) {
   const pr = api(`${prefix}/pulls/${number}`);
   const checks = api(`${prefix}/commits/${pr.head.sha}/check-runs?per_page=100`);
   if (checks.total_count > 100) throw new Error('BLOCKED: check-run response truncated.');
+  const statuses = pages(api, `${prefix}/commits/${pr.head.sha}/statuses?per_page=100`)
+    .filter(status => status.context === 'IdentitySamples-AspNetCore-WebApp-OIDC-E2E')
+    .map(status => ({
+      id: status.id, name: status.context,
+      status: status.state === 'pending' ? 'in_progress' : 'completed',
+      conclusion: status.state === 'success' ? 'success' : 'failure'
+    }));
   const runs = api(`${prefix}/actions/runs?head_sha=${pr.head.sha}&event=pull_request&per_page=100`);
   if (!Array.isArray(runs.workflow_runs) || runs.total_count > 100) {
     throw new Error('BLOCKED: workflow-run response missing or truncated.');
   }
   const result = api('graphql', { query: `query {
-    repository(owner: "Azure-Samples", name: "active-directory-aspnetcore-webapp-openidconnect-v2") {
+    repository(owner: "hossnrabbit", name: "active-directory-aspnetcore-webapp-openidconnect-v2") {
       pullRequest(number: ${number}) {
         reviewThreads(first: 100) {
           pageInfo { hasNextPage }
@@ -175,7 +182,7 @@ function snapshot(api, number) {
   }
   const actor = api('user').login;
   const permission = api(`${prefix}/collaborators/${encodeURIComponent(actor)}/permission`).permission;
-  return { pr, checks: checks.check_runs, runs: runs.workflow_runs, threads: threads.nodes, tasks: tasks.tasks, actor, permission,
+  return { pr, checks: [...checks.check_runs, ...statuses], runs: runs.workflow_runs, threads: threads.nodes, tasks: tasks.tasks, actor, permission,
     reviews: pages(api, `${prefix}/pulls/${number}/reviews`),
     comments: pages(api, `${prefix}/issues/${number}/comments`) };
 }
