@@ -81,27 +81,12 @@ jobs:
           BASELINE_COMMIT: ${{ steps.evidence-key.outputs.baseline }}
         run: |
           if ('${{ github.repository }}' -cne 'hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2') { throw 'Wrong sample destination.' }
+          . ./scripts/Maintenance.Common.ps1
           $manifest = Join-Path $PWD '.maintenance-evidence/coordinated-manifest.json'
           if ($env:ORIGINAL_EVIDENCE_RESTORED -ne 'true') {
-            . ./scripts/Maintenance.Common.ps1
             $catalog = Get-MaintenanceCatalog
             foreach ($path in $catalog.projects) {
-              $start = [Diagnostics.ProcessStartInfo]::new('git')
-              $start.WorkingDirectory = $PWD.Path
-              $start.RedirectStandardOutput = $true
-              $start.UseShellExecute = $false
-              $start.ArgumentList.Add('show')
-              $start.ArgumentList.Add("$($env:BASELINE_COMMIT):$path")
-              $reader = [Diagnostics.Process]::Start($start)
-              $bytes = [IO.MemoryStream]::new()
-              try {
-                $reader.StandardOutput.BaseStream.CopyTo($bytes)
-                $reader.WaitForExit()
-                if ($reader.ExitCode -ne 0) { throw 'Cannot read original project baseline.' }
-                $bytes.Position = 0
-                $baseline = [xml]::new()
-                $baseline.Load($bytes)
-              } finally { $bytes.Dispose(); $reader.Dispose() }
+              $baseline = Get-MaintenanceProjectAtCommit -Commit $env:BASELINE_COMMIT -Project $path
               [xml] $candidate = Get-Content -LiteralPath $path -Raw
               foreach ($reference in $baseline.SelectNodes('//PackageReference')) {
                 if ($reference.Include -in $catalog.packages) {
@@ -121,9 +106,7 @@ jobs:
           foreach ($entry in @($evidence.packages | Where-Object selected)) {
             $packageEvidence = Get-Content -LiteralPath $entry.manifestPath -Raw | ConvertFrom-Json
             foreach ($sample in $packageEvidence.samples) {
-              $originalXml = git show "$($env:BASELINE_COMMIT):$($sample.project)"
-              if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: cannot verify the immutable original project baseline.' }
-              [xml] $originalProject = $originalXml -join "`n"
+              $originalProject = Get-MaintenanceProjectAtCommit -Commit $env:BASELINE_COMMIT -Project $sample.project
               $originalReferences = @($originalProject.SelectNodes('//PackageReference') | ForEach-Object { [ordered]@{ package = $_.Include; version = $_.Version } } | Sort-Object { $_.package })
               $recordedReferences = @($sample.references | Sort-Object { $_.package })
               if (($originalReferences | ConvertTo-Json -Compress) -cne ($recordedReferences | ConvertTo-Json -Compress)) {

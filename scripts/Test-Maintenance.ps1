@@ -57,6 +57,8 @@ try {
         New-Item -ItemType Directory -Path (Split-Path $destination -Parent) -Force | Out-Null
         Copy-Item -LiteralPath $source -Destination $destination
     }
+    $bomProject = Join-Path $scratch $catalog.projects[0]
+    [IO.File]::WriteAllText($bomProject, [IO.File]::ReadAllText($bomProject), [Text.UTF8Encoding]::new($true))
     & git init --quiet $scratch
     if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize offline catalog fixture.' }
     & git -C $scratch add .
@@ -66,6 +68,8 @@ try {
     & git -C $scratch -c user.name=HarnessTest -c user.email=harness@example.invalid -c commit.gpgsign=false commit --quiet -m 'Synthetic original project baseline'
     if ($LASTEXITCODE -ne 0) { throw 'Cannot commit original project fixture.' }
     $baselineCommit = (& git -C $scratch rev-parse HEAD).Trim()
+    $originalProject = Get-MaintenanceProjectAtCommit -Commit $baselineCommit -Project $catalog.projects[0] -RepositoryRoot $scratch
+    Assert-True ($originalProject.DocumentElement.Name -ceq 'Project' -and $originalProject.SelectNodes('//PackageReference').Count -gt 0) 'Original project bytes with a UTF-8 BOM must load through the baseline reader.'
     $originalKey = Get-MaintenanceEvidenceKey -Branch 'copilot/manual-update' -BaselineCommit $baselineCommit -RepositoryRoot $scratch
     Assert-True ($originalKey -cmatch '^idweb-original-v2-[a-f0-9]{64}$') 'Evidence lookup must work before master contains the harness catalog.'
     & git -C $scratch add -- scripts/maintenance-samples.json

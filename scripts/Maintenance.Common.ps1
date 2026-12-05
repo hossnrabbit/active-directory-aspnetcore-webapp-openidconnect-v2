@@ -28,6 +28,35 @@ function Get-MaintenanceCatalog {
     return $catalog
 }
 
+function Get-MaintenanceProjectAtCommit {
+    param(
+        [Parameter(Mandatory)][string] $Commit,
+        [Parameter(Mandatory)][string] $Project,
+        [string] $RepositoryRoot = (Split-Path $PSScriptRoot -Parent)
+    )
+
+    if ($Commit -cnotmatch '^[a-f0-9]{40}$' -or $Project -cnotin (Get-MaintenanceCatalog -RepositoryRoot $RepositoryRoot).projects) {
+        throw 'An exact baseline commit and selected project path are required.'
+    }
+    $start = [Diagnostics.ProcessStartInfo]::new('git')
+    $start.WorkingDirectory = $RepositoryRoot
+    $start.RedirectStandardOutput = $true
+    $start.UseShellExecute = $false
+    $start.ArgumentList.Add('show')
+    $start.ArgumentList.Add("${Commit}:$Project")
+    $reader = [Diagnostics.Process]::Start($start)
+    $bytes = [IO.MemoryStream]::new()
+    try {
+        $reader.StandardOutput.BaseStream.CopyTo($bytes)
+        $reader.WaitForExit()
+        if ($reader.ExitCode -ne 0) { throw 'SETUP_BLOCKED: cannot read the original project baseline.' }
+        $bytes.Position = 0
+        $document = [xml]::new()
+        $document.Load($bytes)
+        return $document
+    } finally { $bytes.Dispose(); $reader.Dispose() }
+}
+
 function Get-MaintenanceEvidenceContext {
     param(
         [string] $BaseRef = 'origin/master',
