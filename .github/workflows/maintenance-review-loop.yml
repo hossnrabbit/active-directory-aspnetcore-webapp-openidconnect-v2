@@ -1,10 +1,13 @@
 name: Autonomous maintenance review loop
 
 on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+    branches: [master]
   workflow_dispatch:
     inputs:
       pull_request:
-        description: Opted-in maintenance PR number in the test fork
+        description: Opted-in maintenance PR number targeting master in this fork
         required: true
         type: string
 
@@ -12,18 +15,24 @@ permissions:
   contents: read
 
 concurrency:
-  group: maintenance-review-loop-${{ inputs.pull_request }}
+  group: maintenance-review-loop-${{ github.event.pull_request.number || inputs.pull_request }}
   cancel-in-progress: false
 
 jobs:
   review-and-repair:
-    if: github.repository == 'hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2' && github.actor == 'hossnrabbit'
+    if: >-
+      github.repository == 'hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2' &&
+      ((github.event_name == 'workflow_dispatch' && github.actor == 'hossnrabbit' && github.ref == 'refs/heads/master') ||
+       (github.event_name == 'pull_request_target' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.event.pull_request.head.ref, 'copilot/') &&
+        contains(github.event.pull_request.body, '<!-- maintenance-autonomy:v1 -->')))
     runs-on: ubuntu-latest
     timeout-minutes: 100
     steps:
       - uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3.7.0
         with:
-          ref: test/idweb-harness-e2e
+          ref: master
           persist-credentials: false
       - name: Require supported agent authentication
         env:
@@ -37,5 +46,6 @@ jobs:
       - name: Observe and repair the same PR without manual continuation
         env:
           GH_TOKEN: ${{ secrets.MAINTENANCE_AGENT_USER_TOKEN }}
-          PR_NUMBER: ${{ inputs.pull_request }}
+          MAINTENANCE_AZURE_DEVOPS_TOKEN: ${{ secrets.MAINTENANCE_AZURE_DEVOPS_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pull_request }}
         run: node .github/scripts/maintenance-review-loop.cjs "$PR_NUMBER" --watch

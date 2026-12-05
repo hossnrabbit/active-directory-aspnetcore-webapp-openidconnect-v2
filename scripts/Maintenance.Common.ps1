@@ -28,6 +28,90 @@ function Get-MaintenanceCatalog {
     return $catalog
 }
 
+function Get-MaintenanceProjectAtCommit {
+    param(
+        [Parameter(Mandatory)][string] $Commit,
+        [Parameter(Mandatory)][string] $Project,
+        [string] $RepositoryRoot = (Split-Path $PSScriptRoot -Parent)
+    )
+
+    if ($Commit -cnotmatch '^[a-f0-9]{40}$' -or $Project -cnotin (Get-MaintenanceCatalog -RepositoryRoot $RepositoryRoot).projects) {
+        throw 'An exact baseline commit and selected project path are required.'
+    }
+    $start = [Diagnostics.ProcessStartInfo]::new('git')
+    $start.WorkingDirectory = $RepositoryRoot
+    $start.RedirectStandardOutput = $true
+    $start.UseShellExecute = $false
+    $start.ArgumentList.Add('show')
+    $start.ArgumentList.Add("${Commit}:$Project")
+    $reader = [Diagnostics.Process]::Start($start)
+    $bytes = [IO.MemoryStream]::new()
+    try {
+        $reader.StandardOutput.BaseStream.CopyTo($bytes)
+        $reader.WaitForExit()
+        if ($reader.ExitCode -ne 0) { throw 'SETUP_BLOCKED: cannot read the original project baseline.' }
+        $bytes.Position = 0
+        $document = [xml]::new()
+        $document.Load($bytes)
+        return $document
+    } finally { $bytes.Dispose(); $reader.Dispose() }
+}
+
+function Get-MaintenanceEvidenceContext {
+    param(
+        [string] $BaseRef = 'origin/master',
+        [string] $CandidateCommit = 'HEAD',
+        [string] $RepositoryRoot = (Split-Path $PSScriptRoot -Parent)
+    )
+
+    $commits = @(& git -C $RepositoryRoot rev-list --reverse --first-parent "${BaseRef}..${CandidateCommit}")
+    if ($LASTEXITCODE -ne 0) {
+        throw 'SETUP_BLOCKED: cannot identify the original update commit; full branch history is required.'
+    }
+    if (!$commits.Count) {
+        $head = & git -C $RepositoryRoot rev-parse --verify $CandidateCommit
+        if ($LASTEXITCODE -ne 0 -or $head -cnotmatch '^[a-f0-9]{40}$') { throw 'SETUP_BLOCKED: trusted setup commit is missing.' }
+        & git -C $RepositoryRoot merge-base --is-ancestor $head $BaseRef
+        if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: setup is not on the trusted default branch.' }
+        return [ordered]@{ anchor = $head; baseline = $head }
+    }
+    $anchor = $commits[0]
+    $baseline = & git -C $RepositoryRoot rev-parse --verify "${anchor}^"
+    if ($LASTEXITCODE -ne 0 -or $baseline -cnotmatch '^[a-f0-9]{40}$') { throw 'SETUP_BLOCKED: original update baseline is missing.' }
+    & git -C $RepositoryRoot merge-base --is-ancestor $baseline $BaseRef
+    if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: original baseline is not an ancestor of the trusted default branch.' }
+    [ordered]@{ anchor = $anchor; baseline = $baseline }
+}
+
+function Test-MaintenanceEvidenceProducer {
+    param(
+        [Parameter(Mandatory)] $Run,
+        [Parameter(Mandatory)][string] $Anchor,
+        [Parameter(Mandatory)][string] $BaselineCommit,
+        [string] $BaseRef = 'origin/master',
+        [string] $RepositoryRoot = (Split-Path $PSScriptRoot -Parent)
+    )
+
+    foreach ($field in @('repository', 'head_repository', 'actor', 'path', 'event', 'head_sha')) {
+        if (!$Run.PSObject.Properties[$field]) { throw 'SETUP_BLOCKED: evidence producer metadata is incomplete.' }
+    }
+    $destination = 'hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2'
+    $setup = $Run.path -ceq '.github/workflows/copilot-setup-steps.yml' -and
+        $Run.event -cin @('push', 'pull_request', 'workflow_dispatch') -and $Run.actor.login -ceq 'hossnrabbit'
+    $native = $Run.path -cin @('dynamic/copilot-swe-agent/copilot', 'dynamic/agents/copilot-pull-request-reviewer') -and
+        $Run.event -ceq 'dynamic' -and $Run.actor.login -ceq 'Copilot'
+    if ($Run.repository.full_name -cne $destination -or $Run.head_repository.full_name -cne $destination -or
+        (!$setup -and !$native) -or $Run.head_sha -cnotmatch '^[a-f0-9]{40}$') {
+        throw 'SETUP_BLOCKED: original evidence was not produced by an authorized same-repository setup workflow.'
+    }
+    & git -C $RepositoryRoot merge-base --is-ancestor $Run.head_sha HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: evidence producer revision is not an ancestor of this candidate.' }
+    $context = Get-MaintenanceEvidenceContext -BaseRef $BaseRef -CandidateCommit $Run.head_sha -RepositoryRoot $RepositoryRoot
+    if ($context.anchor -cne $Anchor -or $context.baseline -cne $BaselineCommit) {
+        throw 'SETUP_BLOCKED: evidence producer belongs to another original update.'
+    }
+}
+
 function Get-MaintenanceEvidenceKey {
     param(
         [Parameter(Mandatory)][string] $Branch,

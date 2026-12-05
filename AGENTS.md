@@ -88,19 +88,35 @@ After verifying a finding's repair or source-backed disposition, include
 `<!-- maintenance-disposition:CURRENT_HEAD_SHA -->` in its thread reply, replacing
 CURRENT_HEAD_SHA with the actual final 40-character candidate commit. This does not
 resolve the thread or approve merging. Never copy a disposition to a different head
-without rechecking it. Setup restores the branch's immutable original evidence
-cache on resumed sessions; if it is missing after version edits, stop SETUP_BLOCKED.
-The trusted host starts `node .github/scripts/maintenance-review-loop.cjs NUMBER --watch`
-once per opted-in PR. It uses GitHub CLI event/session streams rather than polling.
+without rechecking it. Setup anchors evidence to the first update commit and its
+original parent, not moving master or the upgraded candidate. It saves the bundle
+before agent execution and publishes an immutable artifact for cross-workflow
+restoration. Missing original evidence after package edits remains SETUP_BLOCKED.
+The trusted default-branch workflow starts `node .github/scripts/maintenance-review-loop.cjs NUMBER --watch`
+for opted-in same-repository maintenance PRs. It uses GitHub CLI event/session streams
+and one-minute bounded reconciliation because legacy Azure DevOps commit statuses
+do not emit Event Streams notifications. Check-run IDs and commit-status IDs are
+never compared; both current-head gates must independently pass.
 Run only one controller per PR; the hosted workflow serializes runs. The test can
 use the maintainer's existing CLI OAuth login without exporting it. Hosted operation
 requires an approved GitHub App user-to-server credential; GITHUB_TOKEN and App
 installation tokens are not supported for agent initiation. Never add a PAT or
-copy a local login into repository secrets. The optional dispatch workflow stays
-unconfigured until that credential exists; a local-hosted test is not proof of
+copy a local login into repository secrets. The automatic and manual workflow paths stay
+blocked until that credential exists; a local-hosted test is not proof of
 unattended Actions authentication or automatic production activation.
 The authenticated user must have verified write, maintain or admin permission in
 this repository. A fork credential or opt-in marker alone does not grant access.
+
+For successful or failed Azure sample validation, the controller requires separately approved
+short-lived Azure DevOps read authentication through MAINTENANCE_AZURE_DEVOPS_TOKEN.
+It verifies pipeline 3175, the same-repository PR merge ref and exact merge SHA
+and verifies all ten offline, thirty functional and ten live passes before accepting
+a successful status. For failures it collects test methods, scenarios, source locations and allowlisted
+diagnostic codes. Raw logs, browser contents, credentials and tokens must never
+be copied into repair requests. Missing authentication or insufficient diagnostics
+is BLOCKED, not permission to repair blindly. A failing test is not automatically
+an SDK regression: preserve assertions and test coverage, and distinguish sample
+code defects from runner, sign-in prompt, policy or infrastructure failures.
 
 Map EACH selected scenario's actual calls first. Investigate corresponding public
 contracts, implementation and tests at BOTH exact IdWeb revisions. Cover added
@@ -142,11 +158,14 @@ require discovery; do not make empty PRs or force unrelated code churn.
 
 ## Validation And Handoff
 
-The separate manual Azure DevOps pilot in build/azure-pipelines-sample-e2e.yml
+The automatic Azure DevOps PR pipeline in build/azure-pipelines-sample-e2e.yml
 is documented in docs/maintenance-harness.md. Its protected live stage is an
 explicitly approved hosted operation, not authority for release-maintenance
 agents to retrieve credentials, provision resources or run local sign-in.
 Its offline runner checks in scripts/Test-SampleE2E.ps1 require no lab access.
+Await the current-head IdentitySamples-AspNetCore-WebApp-OIDC-E2E status as well
+as maintenance validation. Its protected hosted run must pass all ten offline,
+thirty functional and ten live cases; agent-local checks are not substitutes.
 
 Run scripts/Test-Maintenance.ps1, then scripts/Validate-Maintenance.ps1 with
 -CoordinatedManifest $env:MAINTENANCE_COORDINATED_MANIFEST -Build on the approved
@@ -169,9 +188,9 @@ Use a short PR title listing only changed SDKs/packages and versions, for exampl
 relevant exact-source links, actual checks and unresolved compatibility/test gaps.
 Keep detailed discovery evidence in the description only when necessary; do not
 append original prompts, execution transcripts or repeated review-status updates.
-Create the initial maintenance PR inside
-Azure-Samples/active-directory-aspnetcore-webapp-openidconnect-v2 against
-master from its own branch, then reuse it for all repair cycles.
+Create the initial maintenance PR inside this repository against master from its
+own branch, then reuse it for all repair cycles. This fork is the authorized
+destination; do not publish upstream.
 Never push directly to master or add maintenance changes to a cleanup PR.
 Human execution approval and human merge approval remain separate requirements.
 Only this repository is authorized. Never create tasks or PRs in docs-code/console repos.

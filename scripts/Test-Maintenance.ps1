@@ -57,6 +57,8 @@ try {
         New-Item -ItemType Directory -Path (Split-Path $destination -Parent) -Force | Out-Null
         Copy-Item -LiteralPath $source -Destination $destination
     }
+    $bomProject = Join-Path $scratch $catalog.projects[0]
+    [IO.File]::WriteAllText($bomProject, [IO.File]::ReadAllText($bomProject), [Text.UTF8Encoding]::new($true))
     & git init --quiet $scratch
     if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize offline catalog fixture.' }
     & git -C $scratch add .
@@ -66,6 +68,8 @@ try {
     & git -C $scratch -c user.name=HarnessTest -c user.email=harness@example.invalid -c commit.gpgsign=false commit --quiet -m 'Synthetic original project baseline'
     if ($LASTEXITCODE -ne 0) { throw 'Cannot commit original project fixture.' }
     $baselineCommit = (& git -C $scratch rev-parse HEAD).Trim()
+    $originalProject = Get-MaintenanceProjectAtCommit -Commit $baselineCommit -Project $catalog.projects[0] -RepositoryRoot $scratch
+    Assert-True ($originalProject.DocumentElement.Name -ceq 'Project' -and $originalProject.SelectNodes('//PackageReference').Count -gt 0) 'Original project bytes with a UTF-8 BOM must load through the baseline reader.'
     $originalKey = Get-MaintenanceEvidenceKey -Branch 'copilot/manual-update' -BaselineCommit $baselineCommit -RepositoryRoot $scratch
     Assert-True ($originalKey -cmatch '^idweb-original-v2-[a-f0-9]{64}$') 'Evidence lookup must work before master contains the harness catalog.'
     & git -C $scratch add -- scripts/maintenance-samples.json
@@ -75,6 +79,15 @@ try {
     $catalogCommit = (& git -C $scratch rev-parse HEAD).Trim()
     Assert-True ((Get-MaintenanceEvidenceKey -Branch 'copilot/manual-update' -BaselineCommit $catalogCommit -RepositoryRoot $scratch) -ceq $originalKey) 'Installing the unchanged catalog must not change the sample baseline key.'
     Write-Host 'PASS: original evidence keys work before and after the harness catalog is installed on master.'
+    & git -C $scratch branch trusted-master $catalogCommit
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot create trusted baseline fixture.' }
+    $pristineContext = Get-MaintenanceEvidenceContext -BaseRef trusted-master -RepositoryRoot $scratch
+    Assert-True ($pristineContext.anchor -ceq $catalogCommit -and $pristineContext.baseline -ceq $catalogCommit) 'Standalone pristine master setup must remain supported.'
+    & git -C $scratch -c user.name=HarnessTest -c user.email=harness@example.invalid -c commit.gpgsign=false commit --quiet --allow-empty -m 'Initial update plan'
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot create update anchor fixture.' }
+    $anchorCommit = (& git -C $scratch rev-parse HEAD).Trim()
+    $context = Get-MaintenanceEvidenceContext -BaseRef trusted-master -RepositoryRoot $scratch
+    Assert-True ($context.anchor -ceq $anchorCommit -and $context.baseline -ceq $catalogCommit) 'The initial plan must anchor the original baseline.'
     $projectPath = Join-Path $scratch $catalog.projects[0]
     [xml] $futureProject = Get-Content -LiteralPath $projectPath -Raw
     foreach ($reference in $futureProject.SelectNodes('//PackageReference')) {
@@ -87,6 +100,50 @@ try {
     & git -C $scratch -c user.name=HarnessTest -c user.email=harness@example.invalid -c commit.gpgsign=false commit --quiet -m 'Synthetic subsequent upgrade baseline'
     if ($LASTEXITCODE -ne 0) { throw 'Cannot commit upgraded baseline fixture.' }
     $futureCommit = (& git -C $scratch rev-parse HEAD).Trim()
+    $repairContext = Get-MaintenanceEvidenceContext -BaseRef trusted-master -RepositoryRoot $scratch
+    Assert-True ($repairContext.anchor -ceq $context.anchor -and $repairContext.baseline -ceq $context.baseline) 'Package edits must not move the original evidence anchor.'
+    $candidateBranch = (& git -C $scratch branch --show-current).Trim()
+    & git -C $scratch switch --quiet trusted-master
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot advance the trusted branch fixture.' }
+    $otherProject = Join-Path $scratch $catalog.projects[1]
+    [xml] $advancedProject = Get-Content -LiteralPath $otherProject -Raw
+    foreach ($reference in $advancedProject.SelectNodes('//PackageReference')) {
+        if ($reference.Include -in $catalog.packages) { $reference.SetAttribute('Version', "$(([version]$reference.Version).Major + 1).0.0") }
+    }
+    $advancedProject.Save($otherProject)
+    & git -C $scratch add -- $catalog.projects[1]
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot stage default branch package advancement fixture.' }
+    & git -C $scratch -c user.name=HarnessTest -c user.email=harness@example.invalid -c commit.gpgsign=false commit --quiet -m 'Independent default branch package advancement'
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot commit default branch advancement fixture.' }
+    & git -C $scratch switch --quiet $candidateBranch
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot return to the update fixture.' }
+    $movedContext = Get-MaintenanceEvidenceContext -BaseRef trusted-master -RepositoryRoot $scratch
+    Assert-True ($movedContext.anchor -ceq $context.anchor -and $movedContext.baseline -ceq $context.baseline) 'Advancing master must not reset evidence during a repair.'
+    & git -C $scratch -c user.name=HarnessTest -c user.email=harness@example.invalid -c commit.gpgsign=false merge --quiet --no-edit trusted-master
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot merge independent default branch updates into the repair fixture.' }
+    $mergedContext = Get-MaintenanceEvidenceContext -BaseRef trusted-master -RepositoryRoot $scratch
+    Assert-True ($mergedContext.anchor -ceq $context.anchor -and $mergedContext.baseline -ceq $context.baseline) 'Merging master into a repair must preserve the original evidence anchor.'
+    $producer = [pscustomobject]@{
+        repository = [pscustomobject]@{ full_name = 'hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2' }
+        head_repository = [pscustomobject]@{ full_name = 'hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2' }
+        actor = [pscustomobject]@{ login = 'hossnrabbit' }
+        path = '.github/workflows/copilot-setup-steps.yml'
+        event = 'pull_request'
+        head_sha = $futureCommit
+    }
+    Test-MaintenanceEvidenceProducer -Run $producer -Anchor $anchorCommit -BaselineCommit $catalogCommit -BaseRef trusted-master -RepositoryRoot $scratch
+    $producer.head_repository.full_name = 'outsider/fork'
+    Assert-Throws { Test-MaintenanceEvidenceProducer -Run $producer -Anchor $anchorCommit -BaselineCommit $catalogCommit -BaseRef trusted-master -RepositoryRoot $scratch } '*authorized same-repository setup*'
+    $producer.head_repository.full_name = $producer.repository.full_name
+    $producer.path = '.github/workflows/unrelated.yml'
+    Assert-Throws { Test-MaintenanceEvidenceProducer -Run $producer -Anchor $anchorCommit -BaselineCommit $catalogCommit -BaseRef trusted-master -RepositoryRoot $scratch } '*authorized same-repository setup*'
+    $producer.path = '.github/workflows/copilot-setup-steps.yml'
+    Assert-Throws { Test-MaintenanceEvidenceProducer -Run $producer -Anchor $futureCommit -BaselineCommit $catalogCommit -BaseRef trusted-master -RepositoryRoot $scratch } '*another original update*'
+    $producer.path = 'dynamic/copilot-swe-agent/copilot'
+    $producer.event = 'dynamic'
+    $producer.actor.login = 'Copilot'
+    Test-MaintenanceEvidenceProducer -Run $producer -Anchor $anchorCommit -BaselineCommit $catalogCommit -BaseRef trusted-master -RepositoryRoot $scratch
+    Copy-Item -LiteralPath (Join-Path $root $catalog.projects[1]) -Destination $otherProject
     $futureKey = Get-MaintenanceEvidenceKey -Branch 'copilot/manual-update' -BaselineCommit $futureCommit -RepositoryRoot $scratch
     Assert-True ($futureKey -cne $originalKey) 'A future baseline on a reused branch must not restore previous upgrade evidence.'
     Assert-True ((Get-MaintenanceEvidenceKey -Branch 'copilot/another-update' -BaselineCommit $futureCommit -RepositoryRoot $scratch) -cne $futureKey) 'Independent update branches must not share original evidence.'
