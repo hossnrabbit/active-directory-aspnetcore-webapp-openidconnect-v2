@@ -1,36 +1,41 @@
 name: sample-e2e-$(Date:yyyyMMdd)$(Rev:.r)
 
 trigger: none
-pr: none
+pr:
+  autoCancel: true
+  branches:
+    include:
+      - '*'
+  drafts: true
 
 parameters:
   - name: runLiveTests
     type: boolean
-    default: false
+    default: true
   - name: azureServiceConnection
     type: string
-    default: not-configured
+    default: IdentitySamples-AspNetCore-E2E-Azure
   - name: keyVaultName
     type: string
-    default: not-configured
+    default: idsamples-test-kv-726348
   - name: tenantId
     type: string
     default: '10c419d4-4a50-45b2-aa4e-919fb84df24f'
   - name: clientId
     type: string
-    default: '00000000-0000-0000-0000-000000000000'
+    default: '960299a5-a8f9-4b0a-9843-2687317254f6'
   - name: apiClientId
     type: string
-    default: '00000000-0000-0000-0000-000000000000'
+    default: '77cbcbd3-52f1-4277-a971-c6967250f431'
   - name: adminGroupId
     type: string
-    default: '00000000-0000-0000-0000-000000000000'
+    default: 'a8b69894-a96e-4bc5-89dc-9bd33bc3a4c6'
   - name: memberGroupId
     type: string
-    default: '00000000-0000-0000-0000-000000000000'
+    default: 'c8810451-1fc2-4d9e-913e-40cfca8d62e6'
   - name: certificateThumbprint
     type: string
-    default: not-configured
+    default: '4E89D7053C62DCCFE62A9D98F50CFAE2224601FA'
 
 pool:
   vmImage: windows-2022
@@ -124,7 +129,7 @@ stages:
               pwsh: true
               targetType: inline
               script: |
-                Write-Host 'Built eleven sample projects for ten required live cases and passed 29 additional functional checks. SQL-dependent scenarios remain NOT RUN.'
+                Write-Host 'Built eleven sample projects for ten required live cases and passed 30 additional functional checks. SQL-dependent scenarios remain NOT RUN.'
                 if ('${{ parameters.runLiveTests }}' -ne 'True') {
                   Write-Host 'Live sign-in: NOT RUN. Queue with runLiveTests=true after configuring the protected environment and service connection.'
                 }

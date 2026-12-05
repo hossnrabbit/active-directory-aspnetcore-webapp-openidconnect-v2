@@ -111,10 +111,12 @@ schedule, initial-task automation or production activation is supplied here.
 
 ## Validation
 
-### Manual Azure DevOps E2E Pilot
+### Azure DevOps PR E2E
 
 The branch-only pipeline in `build/azure-pipelines-sample-e2e.yml` is separate
-from maintenance builds. It has no push/PR triggers and opens no PR. It builds
+from maintenance builds. It runs automatically when same-repository PRs are opened,
+updated or reopened, including draft PRs and all target branches. Push-only runs
+remain disabled. It builds
 eleven retained sample projects and `UiTests/SignInSmokeTests`, validates every
 required assembly, runs offline and functional checks, and publishes non-secret
 binaries. BFF uses Release build output for backend tests without installing or
@@ -123,7 +125,9 @@ The SQL-dependent projects and the explicitly listed complex paths remain untest
 
 In IdentityDivision / IDDP, create a pipeline using the existing GitHub repository,
 select the pilot branch and **Existing Azure Pipelines YAML file**, and select the
-path above. Save/queue it against that branch with `runLiveTests=false` first.
+path above. The configured fork pipeline uses the dedicated lab's non-secret
+parameter defaults and enables `runLiveTests` automatically. Manual queues may
+explicitly set `runLiveTests=false` for build/offline/functional-only validation.
 No new Azure Repos repository or merged PR is necessary. A successful offline run
 is not a successful live sign-in.
 
@@ -138,10 +142,19 @@ Azure service connection. Authorize only the pilot pipeline, not all pipelines,
 and restrict environment/service-connection administration to trusted maintainers.
 The pilot's dedicated per-run approval check was removed at the maintainer's
 request; a queued live run proceeds automatically after a successful build.
-This does not enable push/PR triggers or remove organizational requirements.
-Use only reviewed source revisions; pipeline-only authorization does not make
-arbitrary branch contents trusted. Untrusted PR code must never execute with these credentials.
-Do not enable fork triggers or bypass existing organizational requirements.
+PR automation does not remove organizational requirements. The Azure DevOps
+definition must enable the YAML pull-request trigger and disable builds from
+external forks, with fork secret access disabled as well. This server-side
+restriction is required: a condition in PR-controlled YAML is not a trust boundary.
+Same-repository branches require trusted write access. Untrusted external-fork PRs
+must never execute with these credentials. Keep endpoint/environment authorization
+restricted to this pipeline, and do not bypass organizational requirements.
+
+The pipeline uses the PR merge revision, so its results validate the proposed
+changes together with the target branch. Merge the pipeline changes into the
+fork's default branch before expecting new branches created from that branch to
+carry this configuration. No upstream publication or default-branch merge is
+performed by the harness.
 
 Provisioning is an explicitly authorized administrator operation, not a pipeline
 runtime permission. Use the new
