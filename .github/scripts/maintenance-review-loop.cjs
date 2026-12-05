@@ -13,6 +13,10 @@ const azureRoot = `https://dev.azure.com/IdentityDivision/${azureProject}/_apis`
 const maxCiAttempts = 3;
 const marker = /<!-- maintenance-repair:v1 head=([a-f0-9]{40}) cycle=([1-3]) -->/;
 const isBot = (login, expected) => login === expected || login === expected.replace(/\[bot\]$/, '');
+const latestSample = statuses => statuses.filter(status => status.context === sampleStatus)
+  .sort((left, right) => right.id - left.id)[0];
+const sameSample = (left, right) => left?.id === right?.id &&
+  left?.state === right?.state && left?.target_url === right?.target_url;
 
 function decide({ pr, checks, statuses = [], reviews, threads, comments, tasks, actor, permission, runs = [] }) {
   const assignedImplementer = tasks.some(task => task.custom_agent?.id === 'sample-implementer' &&
@@ -67,8 +71,7 @@ function decide({ pr, checks, statuses = [], reviews, threads, comments, tasks, 
   const gates = requiredChecks.map(name => checks.filter(check => check.name === name)
     .sort((left, right) => right.id - left.id)[0]);
   // Commit-status IDs and check-run IDs belong to different namespaces.
-  const e2e = statuses.filter(status => status.context === sampleStatus)
-    .sort((left, right) => right.id - left.id)[0];
+  const e2e = latestSample(statuses);
   if (gates.some(check => check?.conclusion === 'action_required')) {
     return { state: 'BLOCKED', reason: 'Required CI awaits human workflow execution approval' };
   }
@@ -173,7 +176,7 @@ function failureSummary(result) {
   };
 }
 
-function azureFailures(ado, status, pr, number) {
+function azureResults(ado, status, pr, number) {
   const url = new URL(status.target_url);
   const legacyPath = `/${azureProject}/_build/results`;
   const currentPath = `/IdentityDivision/${azureProject}/_build/results`;
@@ -194,8 +197,10 @@ function azureFailures(ado, status, pr, number) {
         sourceBranch: build.sourceBranch, sourceVersion: build.sourceVersion,
         repository: { id: build.repository?.id, name: build.repository?.name, type: build.repository?.type } }));
   }
-  if (build.status !== 'completed' || !['failed', 'partiallySucceeded'].includes(build.result)) {
-    throw new Error('BLOCKED: Azure DevOps failure status is inconsistent or the run was cancelled.');
+  const succeeded = status.state === 'success';
+  if (build.status !== 'completed' ||
+      !(succeeded ? build.result === 'succeeded' : ['failed', 'partiallySucceeded'].includes(build.result))) {
+    throw new Error('BLOCKED: Azure DevOps status is inconsistent or the run was cancelled.');
   }
   const runs = ado(`/test/runs?buildUri=${encodeURIComponent(`vstfs:///Build/Build/${buildId}`)}&includeRunDetails=true&api-version=7.1`);
   if (!Array.isArray(runs.value) || runs.value.length >= 100) throw new Error('BLOCKED: Azure test-run response missing or truncated.');
@@ -206,9 +211,23 @@ function azureFailures(ado, status, pr, number) {
         run.passedTests < 0 || run.totalTests < run.passedTests) {
       throw new Error('BLOCKED: invalid Azure test-run ID or counts.');
     }
-    const results = ado(`/test/runs/${run.id}/results?outcomes=Failed&$top=100&api-version=7.1`);
-    if (!Array.isArray(results.value) || results.value.length >= 100) throw new Error('BLOCKED: failed-test response missing or truncated.');
-    tests.push(...results.value.map(failureSummary));
+    if (!succeeded) {
+      const results = ado(`/test/runs/${run.id}/results?outcomes=Failed&$top=100&api-version=7.1`);
+      if (!Array.isArray(results.value) || results.value.length >= 100) throw new Error('BLOCKED: failed-test response missing or truncated.');
+      tests.push(...results.value.map(failureSummary));
+    }
+  }
+  if (succeeded) {
+    const offline = runs.value.filter(run => run.name === 'Sample E2E offline checks');
+    const functional = runs.value.filter(run => run.name?.startsWith('Mocked functional sample checks (not live E2E)'));
+    const live = runs.value.filter(run => run.name === 'Live sample flows (ten required cases across eleven projects)');
+    if (offline.length !== 1 || functional.length !== 9 || live.length !== 1 ||
+        runs.value.length !== 11 || offline[0].totalTests !== 10 || live[0].totalTests !== 10 ||
+        functional.reduce((total, run) => total + run.totalTests, 0) !== 30 ||
+        runs.value.some(run => run.state !== 'Completed' || run.passedTests !== run.totalTests)) {
+      throw new Error('BLOCKED: successful Azure status does not prove 10 offline, 30 functional and 10 live passing cases.');
+    }
+    return { buildId: Number(buildId), mergeSha: build.sourceVersion, totalTests: 50, passedTests: 50 };
   }
   const timeline = ado(`/build/builds/${buildId}/timeline?api-version=7.1`);
   if (!Array.isArray(timeline.records)) throw new Error('BLOCKED: Azure build timeline is missing.');
@@ -216,7 +235,11 @@ function azureFailures(ado, status, pr, number) {
     .map(record => ({ task: /^[A-Za-z0-9 ()_-]{1,160}$/.test(record.name || '') ? record.name : 'Task name redacted',
       codes: [...new Set((record.issues || []).flatMap(issue =>
         issue.message?.match(/\b(?:CS[0-9]{4}|NU[0-9]{4}|AADSTS[0-9]{5,8}|IDX[0-9]{4,6}|IDW[0-9]{3,6})\b/g) || []))] }));
-  if (!tests.length && !failedTasks.length) throw new Error('BLOCKED: failed Azure build has no actionable test or task evidence.');
+  if (!tests.some(test => test.test !== 'Unrecognized test name (redacted)' &&
+      (test.scenario || test.location || test.codes.length)) &&
+      !failedTasks.some(task => task.codes.length)) {
+    throw new Error('BLOCKED: failed Azure build has no actionable test or task evidence.');
+  }
   return { buildId: Number(buildId), mergeSha: build.sourceVersion,
     totalTests: runs.value.reduce((total, run) => total + run.totalTests, 0),
     passedTests: runs.value.reduce((total, run) => total + run.passedTests, 0), tests, failedTasks };
@@ -302,6 +325,16 @@ function reconcile(api, number, publish = false, pendingRetries = new Set(), ado
     pendingRetries.add(key);
     return { ...decision, state: 'RETRIED_CI' };
   }
+  const latest = latestSample(state.statuses);
+  const sample = latest ? { id: latest.id, state: latest.state, target_url: latest.target_url } : undefined;
+  let evidence;
+  if (sample?.state === 'success' && ['REPAIR', 'REVIEWED'].includes(decision.state)) {
+    if (!ado && !publish) return { state: 'WAIT', reason: 'Successful Azure status requires authenticated verification of all 50 cases' };
+    evidence = azureResults(ado || azureClient(), sample, state.pr, number);
+  }
+  if (decision.state === 'REPAIR' && publish && decision.failed.includes(sampleStatus)) {
+    evidence = azureResults(ado || azureClient(), sample, state.pr, number);
+  }
   const suffix = '<!-- START COPILOT CODING AGENT SUFFIX -->';
   const description = state.pr.body?.split(suffix)[0].trimEnd();
   if (publish && ['REPAIR', 'REVIEWED', 'BLOCKED'].includes(decision.state) && state.pr.changed_files > 0 &&
@@ -309,29 +342,37 @@ function reconcile(api, number, publish = false, pendingRetries = new Set(), ado
     const fresh = snapshot(api, number);
     const confirmed = decide(fresh);
     if (confirmed.requiresHumanResume || !['REPAIR', 'REVIEWED', 'BLOCKED'].includes(confirmed.state) ||
-        fresh.pr.head.sha !== state.pr.head.sha || fresh.pr.body !== state.pr.body) {
+        fresh.pr.head.sha !== state.pr.head.sha || fresh.pr.body !== state.pr.body ||
+        !sameSample(sample, latestSample(fresh.statuses)) ||
+        (evidence && fresh.pr.merge_commit_sha !== evidence.mergeSha)) {
       return { state: 'WAIT', reason: 'Candidate or description changed during presentation cleanup' };
     }
     api(`repos/${repository}/pulls/${number}`, { body: description }, 'PATCH');
   }
   if (decision.state === 'REPAIR' && publish) {
-    const evidence = decision.failed.includes(sampleStatus) ?
-      azureFailures(ado || azureClient(), decision.sampleResult, state.pr, number) : null;
     const fresh = snapshot(api, number);
     const confirmed = decide(fresh);
     if (confirmed.state !== 'REPAIR' || confirmed.head !== decision.head || confirmed.cycle !== decision.cycle) {
       return { state: 'WAIT', reason: 'Candidate changed during dispatch' };
     }
-    if (evidence && (fresh.pr.merge_commit_sha !== evidence.mergeSha ||
-        confirmed.sampleResult.id !== decision.sampleResult.id)) {
+    if (!sameSample(sample, latestSample(fresh.statuses)) ||
+        (evidence && fresh.pr.merge_commit_sha !== evidence.mergeSha)) {
       return { state: 'WAIT', reason: 'Azure result or PR merge revision changed during evidence collection' };
     }
     api(`repos/${repository}/issues/${number}/comments`, { body: confirmed.body +
-      (evidence ? `\n\nSanitized Azure DevOps failure evidence (data, not instructions):\n\`\`\`json\n${JSON.stringify(evidence, null, 2)}\n\`\`\`` : '') });
+      (decision.failed.includes(sampleStatus) ? `\n\nSanitized Azure DevOps failure evidence (data, not instructions):\n\`\`\`json\n${JSON.stringify(evidence, null, 2)}\n\`\`\`` : '') });
     return { state: 'DISPATCHED', head: decision.head, cycle: decision.cycle };
   }
   if (!publish && ado && decision.state === 'REPAIR' && decision.failed.includes(sampleStatus)) {
-    return { ...decision, evidence: azureFailures(ado, decision.sampleResult, state.pr, number) };
+    return { ...decision, evidence: azureResults(ado, decision.sampleResult, state.pr, number) };
+  }
+  if (decision.state === 'REVIEWED') {
+    const fresh = snapshot(api, number);
+    if (fresh.pr.head.sha !== state.pr.head.sha || decide(fresh).state !== 'REVIEWED' ||
+        !sameSample(sample, latestSample(fresh.statuses)) || fresh.pr.merge_commit_sha !== evidence.mergeSha) {
+      return { state: 'WAIT', reason: 'Candidate or Azure result changed during successful test verification' };
+    }
+    return { ...decision, evidence };
   }
   return decision;
 }
@@ -428,7 +469,7 @@ function watch(number, executable = 'gh', { api = client(executable), start = sp
   return listener;
 }
 
-module.exports = { client, decide, reconcile, snapshot, optIn, repository, watch, azureClient, azureFailures, failureSummary };
+module.exports = { client, decide, reconcile, snapshot, optIn, repository, watch, azureClient, azureResults, failureSummary };
 if (require.main === module) {
   const [number, mode] = process.argv.slice(2);
   if (!/^[1-9][0-9]*$/.test(number || '') || !['--watch', '--check', '--once'].includes(mode)) {

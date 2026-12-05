@@ -2,10 +2,24 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
-const { client, decide, reconcile, repository, optIn, watch, azureClient, azureFailures } = require('./maintenance-review-loop.cjs');
+const { client, decide, reconcile: controllerReconcile, repository, optIn, watch, azureClient, azureResults } = require('./maintenance-review-loop.cjs');
 const head = 'a'.repeat(40);
 const reviewer = 'copilot-pull-request-reviewer[bot]';
 const implementer = 'copilot-swe-agent[bot]';
+
+function reconcile(api, number, publish = false, pending = new Set(), ado) {
+  if (ado !== undefined) return controllerReconcile(api, number, publish, pending, ado);
+  let sample;
+  const observedApi = (...args) => {
+    const result = api(...args);
+    if (args[0].includes('/statuses?')) sample = result.slice().sort((left, right) => right.id - left.id)[0];
+    return result;
+  };
+  const success = successfulAzure();
+  const failure = fakeAzure(fixture()).ado;
+  return controllerReconcile(observedApi, number, publish, pending,
+    endpoint => sample?.state === 'success' ? success(endpoint) : failure(endpoint));
+}
 
 function fixture() {
   return { pr: { id: 123, state: 'open', merged: false, changed_files: 13, body: optIn,
@@ -183,6 +197,22 @@ function fakeAzure(data) {
   return { ado, build, failure };
 }
 
+function successfulAzure() {
+  const build = { definition: { id: 3175 }, reason: 'pullRequest', sourceBranch: 'refs/pull/3/merge',
+    sourceVersion: 'b'.repeat(40), repository: { type: 'GitHub', id: repository }, status: 'completed', result: 'succeeded' };
+  const runs = [
+    { id: 1, name: 'Sample E2E offline checks', state: 'Completed', totalTests: 10, passedTests: 10 },
+    ...[6, 5, 4, 2, 2, 4, 2, 2, 3].map((totalTests, index) => ({ id: index + 2,
+      name: `Mocked functional sample checks (not live E2E)_${index + 1}`, state: 'Completed', totalTests, passedTests: totalTests })),
+    { id: 11, name: 'Live sample flows (ten required cases across eleven projects)', state: 'Completed', totalTests: 10, passedTests: 10 }
+  ];
+  return endpoint => {
+    if (endpoint.startsWith('/build/builds/')) return build;
+    if (endpoint.startsWith('/test/runs?')) return { value: runs };
+    throw new Error(`Unexpected successful Azure request: ${endpoint}`);
+  };
+}
+
 test('same-PR repair receives exact-merge sanitized Azure failing cases, not raw runtime output', () => {
   const data = fixture();
   data.statuses[0].state = 'failure';
@@ -200,17 +230,18 @@ test('same-PR repair receives exact-merge sanitized Azure failing cases, not raw
 
 test('Azure evidence fails closed for another build, revision, pipeline, cancellation or host', () => {
   const data = fixture();
+  data.statuses[0].state = 'failure';
   const { ado, build } = fakeAzure(data);
   for (const property of ['sourceVersion', 'sourceBranch', 'reason', 'result']) {
     const original = build[property];
     build[property] = 'wrong';
-    assert.throws(() => azureFailures(ado, data.statuses[0], data.pr, 3), /BLOCKED/);
+    assert.throws(() => azureResults(ado, data.statuses[0], data.pr, 3), /BLOCKED/);
     build[property] = original;
   }
   build.definition.id = 123;
-  assert.throws(() => azureFailures(ado, data.statuses[0], data.pr, 3), /approved pipeline/);
+  assert.throws(() => azureResults(ado, data.statuses[0], data.pr, 3), /approved pipeline/);
   let requests = 0;
-  assert.throws(() => azureFailures(() => { requests++; }, {
+  assert.throws(() => azureResults(() => { requests++; }, {
     target_url: 'https://attacker.example/_build/results?buildId=1735636'
   }, data.pr, 3), /approved Azure DevOps project/);
   assert.equal(requests, 0);
@@ -250,7 +281,7 @@ test('missing Azure failure authentication never dispatches a blind repair', () 
   const saved = process.env.MAINTENANCE_AZURE_DEVOPS_TOKEN;
   delete process.env.MAINTENANCE_AZURE_DEVOPS_TOKEN;
   try {
-    assert.throws(() => reconcile(api, 3, true), /Azure DevOps read authentication/);
+    assert.throws(() => reconcile(api, 3, true, new Set(), null), /Azure DevOps read authentication/);
     assert.equal(writes.length, 0);
   } finally {
     if (saved !== undefined) process.env.MAINTENANCE_AZURE_DEVOPS_TOKEN = saved;
@@ -286,7 +317,10 @@ test('periodic reconciliation dispatches a late Azure failure without a GitHub e
     }
     return result;
   };
-  watch(3, 'gh', { api: observedApi, ado, start: () => listener,
+  const success = successfulAzure();
+  watch(3, 'gh', { api: observedApi,
+    ado: endpoint => data.statuses[0].state === 'success' ? success(endpoint) : ado(endpoint),
+    start: () => listener,
     every: callback => { tick = callback; return 1; },
     clear: id => { assert.equal(id, 1); cleared = true; } });
   await new Promise(setImmediate);
@@ -301,6 +335,59 @@ test('periodic reconciliation dispatches a late Azure failure without a GitHub e
   await new Promise(setImmediate);
   assert.ok(cleared);
   process.exitCode = oldExitCode;
+});
+
+test('a green Azure status must prove all 50 cases, including ten live cases', () => {
+  const data = fixture();
+  data.threads = [];
+  const success = successfulAzure();
+  for (const mutation of [
+    runs => runs.filter(run => !run.name.startsWith('Live ')),
+    runs => runs.map(run => run.id === 11 ? { ...run, passedTests: 9 } : run),
+    runs => runs.map(run => run.id === 11 ? { ...run, name: 'Unrelated tests' } : run)
+  ]) {
+    const ado = endpoint => {
+      const result = success(endpoint);
+      return endpoint.startsWith('/test/runs?') ? { value: mutation(result.value) } : result;
+    };
+    const { api, writes } = fakeApi(data);
+    assert.throws(() => reconcile(api, 3, true, new Set(), ado), /10 offline, 30 functional and 10 live/);
+    assert.equal(writes.length, 0);
+  }
+});
+
+test('changed Azure status during a review-only repair requires new authenticated diagnostics', () => {
+  const data = fixture();
+  const { api, writes } = fakeApi(data);
+  let snapshots = 0;
+  const changingApi = (...args) => {
+    if (args[0].includes('/statuses?') && ++snapshots === 2) {
+      data.statuses.push({ ...data.statuses[0], id: 101, state: 'failure' });
+    }
+    return api(...args);
+  };
+  assert.equal(reconcile(changingApi, 3, true).state, 'WAIT');
+  assert.equal(writes.length, 0);
+});
+
+test('generic redacted failures or task names alone do not authorize a repair', () => {
+  const data = fixture();
+  data.statuses[0].state = 'failure';
+  const { ado, failure } = fakeAzure(data);
+  failure.testCaseTitle = 'Unrecognized output';
+  failure.stackTrace = '';
+  failure.errorMessage = 'Something went wrong';
+  const { api, writes } = fakeApi(data);
+  assert.throws(() => reconcile(api, 3, true, new Set(), ado), /no actionable/);
+  assert.equal(writes.length, 0);
+});
+
+test('dry checks without Azure read authentication cannot report an unverified green status as reviewed', () => {
+  const data = fixture();
+  data.threads = [];
+  const { api, writes } = fakeApi(data);
+  assert.equal(controllerReconcile(api, 3).state, 'WAIT');
+  assert.equal(writes.length, 0);
 });
 
 test('dry check never publishes; explicit dispatch writes just the repair request', () => {

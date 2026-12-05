@@ -123,6 +123,26 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot merge independent default branch updates into the repair fixture.' }
     $mergedContext = Get-MaintenanceEvidenceContext -BaseRef trusted-master -RepositoryRoot $scratch
     Assert-True ($mergedContext.anchor -ceq $context.anchor -and $mergedContext.baseline -ceq $context.baseline) 'Merging master into a repair must preserve the original evidence anchor.'
+    $producer = [pscustomobject]@{
+        repository = [pscustomobject]@{ full_name = 'hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2' }
+        head_repository = [pscustomobject]@{ full_name = 'hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2' }
+        actor = [pscustomobject]@{ login = 'hossnrabbit' }
+        path = '.github/workflows/copilot-setup-steps.yml'
+        event = 'pull_request'
+        head_sha = $futureCommit
+    }
+    Test-MaintenanceEvidenceProducer -Run $producer -Anchor $anchorCommit -BaselineCommit $catalogCommit -BaseRef trusted-master -RepositoryRoot $scratch
+    $producer.head_repository.full_name = 'outsider/fork'
+    Assert-Throws { Test-MaintenanceEvidenceProducer -Run $producer -Anchor $anchorCommit -BaselineCommit $catalogCommit -BaseRef trusted-master -RepositoryRoot $scratch } '*authorized same-repository setup*'
+    $producer.head_repository.full_name = $producer.repository.full_name
+    $producer.path = '.github/workflows/unrelated.yml'
+    Assert-Throws { Test-MaintenanceEvidenceProducer -Run $producer -Anchor $anchorCommit -BaselineCommit $catalogCommit -BaseRef trusted-master -RepositoryRoot $scratch } '*authorized same-repository setup*'
+    $producer.path = '.github/workflows/copilot-setup-steps.yml'
+    Assert-Throws { Test-MaintenanceEvidenceProducer -Run $producer -Anchor $futureCommit -BaselineCommit $catalogCommit -BaseRef trusted-master -RepositoryRoot $scratch } '*another original update*'
+    $producer.path = 'dynamic/copilot-swe-agent/copilot'
+    $producer.event = 'dynamic'
+    $producer.actor.login = 'Copilot'
+    Test-MaintenanceEvidenceProducer -Run $producer -Anchor $anchorCommit -BaselineCommit $catalogCommit -BaseRef trusted-master -RepositoryRoot $scratch
     Copy-Item -LiteralPath (Join-Path $root $catalog.projects[1]) -Destination $otherProject
     $futureKey = Get-MaintenanceEvidenceKey -Branch 'copilot/manual-update' -BaselineCommit $futureCommit -RepositoryRoot $scratch
     Assert-True ($futureKey -cne $originalKey) 'A future baseline on a reused branch must not restore previous upgrade evidence.'

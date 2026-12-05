@@ -37,7 +37,9 @@ not its synthetic merge commit, are used to identify this anchor.
 Setup saves the cache and uploads an immutable evidence artifact before agent
 execution, so review does not race a post-job cache save. Artifacts provide
 restoration across GitHub's branch/PR cache scopes; their original references are
-verified against the immutable baseline. Artifacts are retained for thirty days.
+verified against the immutable baseline. The producing run must belong to the
+authorized repository and setup workflow, with a revision on the same original
+update's history; artifact names alone are not trusted. Artifacts are retained for thirty days.
 Missing or expired evidence after package edits blocks setup rather
 than regenerating evidence at the upgraded version. Immutability checks are not a
 security sandbox against an agent with workspace write access; review the diff.
@@ -104,13 +106,16 @@ Durable head/cycle markers and fresh-head checks prevent resetting the repair
 budget or dispatching stale requests. Agent replies require source/check evidence
 and exact-head disposition markers; replies do not resolve threads automatically.
 
-For failed Azure validation, the controller reads the protected build, test results
+For Azure validation, the controller reads the protected build and test results
 and task timeline using separately approved short-lived Azure DevOps read access.
 It verifies pipeline 3175, the same PR merge ref and exact merge SHA before
-dispatching a repair. Feedback includes failing methods/scenarios, source locations,
+accepting success or dispatching a repair. Success must contain all three required
+test groups with exactly 10/30/10 passing cases; an offline-only green run is not sufficient.
+Failure feedback includes methods/scenarios, source locations,
 counts and allowlisted diagnostic codes, never raw logs, browser contents or secrets.
 Missing authentication, mismatched/stale results and insufficient evidence stop
-automation explicitly. A sign-in timeout alone is not proof of an SDK regression.
+automation explicitly. Generic redacted messages or task names alone do not authorize
+a blind repair. A sign-in timeout alone is not proof of an SDK regression.
 The agent may repair evidence-backed sample code, but cannot weaken tests, skip
 cases or change authentication policies to obtain green checks. Native review
 setup failures are also reported instead of waiting indefinitely.

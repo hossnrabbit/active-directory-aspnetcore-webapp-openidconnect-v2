@@ -107,10 +107,11 @@ unattended Actions authentication or automatic production activation.
 The authenticated user must have verified write, maintain or admin permission in
 this repository. A fork credential or opt-in marker alone does not grant access.
 
-When Azure sample validation fails, the controller requires separately approved
+For successful or failed Azure sample validation, the controller requires separately approved
 short-lived Azure DevOps read authentication through MAINTENANCE_AZURE_DEVOPS_TOKEN.
 It verifies pipeline 3175, the same-repository PR merge ref and exact merge SHA
-before collecting failing test methods, scenarios, source locations and allowlisted
+and verifies all ten offline, thirty functional and ten live passes before accepting
+a successful status. For failures it collects test methods, scenarios, source locations and allowlisted
 diagnostic codes. Raw logs, browser contents, credentials and tokens must never
 be copied into repair requests. Missing authentication or insufficient diagnostics
 is BLOCKED, not permission to repair blindly. A failing test is not automatically
