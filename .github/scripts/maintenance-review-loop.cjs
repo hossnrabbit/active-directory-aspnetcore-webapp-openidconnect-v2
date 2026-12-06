@@ -10,8 +10,8 @@ const requiredChecks = ['validate-harness', 'build-retained-applications', 'buil
 const sampleStatus = 'IdentitySamples-AspNetCore-WebApp-OIDC-E2E';
 const azureProject = 'a7934fdd-dcde-4492-a406-7fad6ac00e17';
 const azureRoot = `https://dev.azure.com/IdentityDivision/${azureProject}/_apis`;
-const functionalSamples = ['API_MYORG', 'API_ANYORG', 'CLIENT_MYORG', 'CLIENT_ANYORG',
-  'ROLES', 'GROUPS', 'MULTI_API', 'HYBRID', 'BFF'];
+const functionalSamples = { API_MYORG: 5, API_ANYORG: 6, CLIENT_MYORG: 2, CLIENT_ANYORG: 2,
+  ROLES: 3, GROUPS: 4, MULTI_API: 2, HYBRID: 2, BFF: 4 };
 const maxCiAttempts = 3;
 const marker = /<!-- maintenance-repair:v1 head=([a-f0-9]{40}) cycle=([1-3]) -->/;
 const isBot = (login, expected) => login === expected || login === expected.replace(/\[bot\]$/, '');
@@ -223,7 +223,7 @@ function azureResults(ado, status, pr, number) {
     if (!succeeded) {
       const results = ado(`/test/runs/${run.id}/results?outcomes=Failed&$top=100&api-version=7.1`);
       if (!Array.isArray(results.value) || results.value.length >= 100) throw new Error('BLOCKED: failed-test response missing or truncated.');
-      const sampleId = functionalSamples.find(id => run.name === `Mocked functional sample checks (not live E2E): ${id}`);
+      const sampleId = Object.keys(functionalSamples).find(id => run.name === `Mocked functional sample checks (not live E2E): ${id}`);
       for (const result of results.value) {
         const summary = failureSummary(result);
         if (summary.test.startsWith('SampleFunctionalTests.') && !sampleId) {
@@ -240,8 +240,13 @@ function azureResults(ado, status, pr, number) {
     const functional = runs.value.filter(run => run.name?.startsWith('Mocked functional sample checks (not live E2E)'));
     const live = runs.value.filter(run => run.name === 'Live sample flows (ten required cases across eleven projects)');
     if (offline.length !== 1 || functional.length !== 9 || live.length !== 1 ||
-        runs.value.length !== 11 || offline[0].totalTests !== 10 || live[0].totalTests !== 10 ||
+        runs.value.length !== 11 || new Set(runs.value.map(run => run.id)).size !== 11 ||
+        offline[0].totalTests !== 10 || live[0].totalTests !== 10 ||
         functional.reduce((total, run) => total + run.totalTests, 0) !== 30 ||
+        Object.entries(functionalSamples).some(([id, count]) => {
+          const sampleRuns = functional.filter(run => run.name === `Mocked functional sample checks (not live E2E): ${id}`);
+          return sampleRuns.length !== 1 || sampleRuns[0].totalTests !== count;
+        }) ||
         runs.value.some(run => run.state !== 'Completed' || run.passedTests !== run.totalTests)) {
       throw new Error('BLOCKED: successful Azure status does not prove 10 offline, 30 functional and 10 live passing cases.');
     }

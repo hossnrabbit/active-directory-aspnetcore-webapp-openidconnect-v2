@@ -202,8 +202,9 @@ function successfulAzure() {
     sourceVersion: 'b'.repeat(40), repository: { type: 'GitHub', id: repository }, status: 'completed', result: 'succeeded' };
   const runs = [
     { id: 1, name: 'Sample E2E offline checks', state: 'Completed', totalTests: 10, passedTests: 10 },
-    ...[6, 5, 4, 2, 2, 4, 2, 2, 3].map((totalTests, index) => ({ id: index + 2,
-      name: `Mocked functional sample checks (not live E2E)_${index + 1}`, state: 'Completed', totalTests, passedTests: totalTests })),
+    ...Object.entries({ API_MYORG: 5, API_ANYORG: 6, CLIENT_MYORG: 2, CLIENT_ANYORG: 2,
+      ROLES: 3, GROUPS: 4, MULTI_API: 2, HYBRID: 2, BFF: 4 }).map(([sample, totalTests], index) => ({ id: index + 2,
+      name: `Mocked functional sample checks (not live E2E): ${sample}`, state: 'Completed', totalTests, passedTests: totalTests })),
     { id: 11, name: 'Live sample flows (ten required cases across eleven projects)', state: 'Completed', totalTests: 10, passedTests: 10 }
   ];
   return endpoint => {
@@ -380,6 +381,27 @@ test('a green Azure status must prove all 50 cases, including ten live cases', (
     const ado = endpoint => {
       const result = success(endpoint);
       return endpoint.startsWith('/test/runs?') ? { value: mutation(result.value) } : result;
+    };
+    const { api, writes } = fakeApi(data);
+    assert.throws(() => reconcile(api, 3, true, new Set(), ado), /10 offline, 30 functional and 10 live/);
+    assert.equal(writes.length, 0);
+  }
+});
+
+test('green aggregate counts cannot hide missing samples, legacy identities or redistributed cases', () => {
+  const data = fixture();
+  data.threads = [];
+  for (const mutation of [
+    run => run.name.endsWith(': CLIENT_ANYORG') ? { ...run, name: 'Mocked functional sample checks (not live E2E): CLIENT_MYORG' } : run,
+    run => run.name.startsWith('Mocked functional') ? { ...run, name: `Mocked functional sample checks (not live E2E)_${run.id}` } : run,
+    run => run.name.endsWith(': CLIENT_ANYORG') ? { ...run, id: 4 } : run,
+    run => run.name.endsWith(': API_MYORG') ? { ...run, totalTests: 4, passedTests: 4 } :
+      run.name.endsWith(': API_ANYORG') ? { ...run, totalTests: 7, passedTests: 7 } : run
+  ]) {
+    const success = successfulAzure();
+    const ado = endpoint => {
+      const result = success(endpoint);
+      return endpoint.startsWith('/test/runs?') ? { value: result.value.map(mutation) } : result;
     };
     const { api, writes } = fakeApi(data);
     assert.throws(() => reconcile(api, 3, true, new Set(), ado), /10 offline, 30 functional and 10 live/);

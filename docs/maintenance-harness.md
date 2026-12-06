@@ -121,7 +121,9 @@ For Azure validation, the controller reads the protected build and test results
 and task timeline using separately approved short-lived Azure DevOps read access.
 It verifies pipeline 3175, the same PR merge ref and exact merge SHA before
 accepting success or dispatching a repair. Success must contain all three required
-test groups with exactly 10/30/10 passing cases; an offline-only green run is not sufficient.
+test groups with exactly 10/30/10 passing cases, including exactly one named run
+per functional sample with its expected count. Duplicate samples, ambiguous legacy
+titles and an offline-only green run are not sufficient.
 Failure feedback includes methods/scenarios, source locations,
 counts and allowlisted diagnostic codes, never raw logs, browser contents or secrets.
 The existing Graph error classifications are preserved. Functional results are
