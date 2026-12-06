@@ -112,6 +112,39 @@ function Test-MaintenanceEvidenceProducer {
     }
 }
 
+function Test-MaintenanceOriginalBaseline {
+    param(
+        [Parameter(Mandatory)][string] $CoordinatedManifest,
+        [Parameter(Mandatory)][string] $BaselineCommit,
+        [switch] $ValidateLegacyDiscovery,
+        [string] $RepositoryRoot = (Split-Path $PSScriptRoot -Parent)
+    )
+
+    $evidence = Get-Content -LiteralPath $CoordinatedManifest -Raw | ConvertFrom-Json
+    if ($ValidateLegacyDiscovery) {
+        if ($BaselineCommit -cnotmatch '^[a-f0-9]{40}$' -or !$evidence.PSObject.Properties['discoveredAtUtc']) {
+            throw 'SETUP_BLOCKED: legacy evidence has no verifiable original baseline timestamp.'
+        }
+        $baselineTime = & git -C $RepositoryRoot show -s --format=%ct $BaselineCommit
+        if ($LASTEXITCODE -ne 0 -or [DateTimeOffset]::Parse($evidence.discoveredAtUtc) -lt [DateTimeOffset]::FromUnixTimeSeconds([long]$baselineTime)) {
+            throw 'SETUP_BLOCKED: legacy evidence predates the immutable original baseline.'
+        }
+    }
+    foreach ($entry in @($evidence.packages | Where-Object selected)) {
+        $packageEvidence = Get-Content -LiteralPath $entry.manifestPath -Raw | ConvertFrom-Json
+        foreach ($sample in $packageEvidence.samples) {
+            $original = Get-MaintenanceProjectAtCommit -Commit $BaselineCommit -Project $sample.project -RepositoryRoot $RepositoryRoot
+            $references = @($original.SelectNodes('//PackageReference') | ForEach-Object { [ordered]@{ package = $_.Include; version = $_.Version } } | Sort-Object { $_.package })
+            $recorded = @($sample.references | Sort-Object { $_.package })
+            $package = $original.SelectSingleNode("//PackageReference[@Include='$($entry.package)']")
+            if (!$package -or $sample.originalVersion -cne $package.Version -or
+                ($references | ConvertTo-Json -Compress) -cne ($recorded | ConvertTo-Json -Compress)) {
+                throw 'SETUP_BLOCKED: restored evidence does not match the immutable original project references/version.'
+            }
+        }
+    }
+}
+
 function Get-MaintenanceEvidenceKey {
     param(
         [Parameter(Mandatory)][string] $Branch,

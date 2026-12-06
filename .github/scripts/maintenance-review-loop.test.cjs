@@ -228,6 +228,37 @@ test('same-PR repair receives exact-merge sanitized Azure failing cases, not raw
   assert.ok(!writes[0].body.includes('DO_NOT_PUBLISH'));
 });
 
+test('preserves existing Graph classifications while redacting raw identity and token text', () => {
+  const data = fixture();
+  data.statuses[0].state = 'failure';
+  const { ado, failure } = fakeAzure(data);
+  failure.errorMessage = 'ODataError Authorization_RequestDenied DO_NOT_PUBLISH password=SyntheticSecretException';
+  const { api, writes } = fakeApi(data);
+  assert.equal(reconcile(api, 3, true, new Set(), ado).state, 'DISPATCHED');
+  assert.match(writes[0].body, /ODataError/);
+  assert.match(writes[0].body, /Authorization_RequestDenied/);
+  assert.ok(!writes[0].body.includes('DO_NOT_PUBLISH'));
+  assert.ok(!writes[0].body.includes('SyntheticSecretException'));
+});
+
+test('shared functional failures retain a verified sample association and run identity', () => {
+  const data = fixture();
+  data.statuses[0].state = 'failure';
+  const { ado, failure } = fakeAzure(data);
+  failure.testCaseTitle = 'SampleFunctionalTests.ApiFunctionalTests.AnonymousRequestsAreRejected';
+  failure.stackTrace = 'at ApiFunctionalTests.cs:line 62';
+  const run = { id: 10, name: 'Mocked functional sample checks (not live E2E): API_ANYORG', totalTests: 6, passedTests: 5 };
+  const associatedAzure = endpoint => endpoint.startsWith('/test/runs?') ? { value: [run] } : ado(endpoint);
+  let mock = fakeApi(data);
+  assert.equal(reconcile(mock.api, 3, true, new Set(), associatedAzure).state, 'DISPATCHED');
+  assert.match(mock.writes[0].body, /"testRunId": 10/);
+  assert.match(mock.writes[0].body, /"sampleId": "API_ANYORG"/);
+  run.name = 'Mocked functional sample checks (not live E2E)_1';
+  mock = fakeApi(data);
+  assert.throws(() => reconcile(mock.api, 3, true, new Set(), associatedAzure), /no verified sample association/);
+  assert.equal(mock.writes.length, 0);
+});
+
 test('Azure evidence fails closed for another build, revision, pipeline, cancellation or host', () => {
   const data = fixture();
   data.statuses[0].state = 'failure';

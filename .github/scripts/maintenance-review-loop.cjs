@@ -10,6 +10,8 @@ const requiredChecks = ['validate-harness', 'build-retained-applications', 'buil
 const sampleStatus = 'IdentitySamples-AspNetCore-WebApp-OIDC-E2E';
 const azureProject = 'a7934fdd-dcde-4492-a406-7fad6ac00e17';
 const azureRoot = `https://dev.azure.com/IdentityDivision/${azureProject}/_apis`;
+const functionalSamples = ['API_MYORG', 'API_ANYORG', 'CLIENT_MYORG', 'CLIENT_ANYORG',
+  'ROLES', 'GROUPS', 'MULTI_API', 'HYBRID', 'BFF'];
 const maxCiAttempts = 3;
 const marker = /<!-- maintenance-repair:v1 head=([a-f0-9]{40}) cycle=([1-3]) -->/;
 const isBot = (login, expected) => login === expected || login === expected.replace(/\[bot\]$/, '');
@@ -164,7 +166,14 @@ function failureSummary(result) {
   const method = title.match(/^(?:SignInSmokeTests|SampleFunctionalTests)\.[A-Za-z0-9_.]+/)?.[0];
   const scenario = title.match(/scenario: "([a-z-]{1,40})"/)?.[1];
   const message = `${result.errorMessage || ''}\n${result.stackTrace || ''}`;
-  const codes = [...new Set(message.match(/\b(?:AADSTS[0-9]{5,8}|IDW[0-9]{3,6}|IDX[0-9]{4,6}|CS[0-9]{4}|NU[0-9]{4}|[A-Za-z]+Exception)\b/g) || [])];
+  const codes = [...new Set(message.match(/\b(?:AADSTS[0-9]{5,8}|IDW[0-9]{3,6}|IDX[0-9]{4,6}|CS[0-9]{4}|NU[0-9]{4})\b/g) || [])];
+  for (const classification of ['ODataError', 'Authorization_RequestDenied', 'Insufficient privileges',
+    'Unsupported query', 'Forbidden', 'Unauthorized', 'MsalServiceException', 'MsalUiRequiredException',
+    'MicrosoftIdentityWebChallengeUserException', 'HttpRequestException', 'InvalidOperationException',
+    'AddressInUseException', 'TimeoutException', 'PlaywrightException', 'XunitException',
+    'TaskCanceledException', 'OperationCanceledException']) {
+    if (message.includes(classification)) codes.push(classification);
+  }
   const location = message.match(/[A-Za-z0-9_-]+\.cs:(?:line )?[0-9]+/)?.[0];
   return {
     test: method || 'Unrecognized test name (redacted)',
@@ -214,7 +223,16 @@ function azureResults(ado, status, pr, number) {
     if (!succeeded) {
       const results = ado(`/test/runs/${run.id}/results?outcomes=Failed&$top=100&api-version=7.1`);
       if (!Array.isArray(results.value) || results.value.length >= 100) throw new Error('BLOCKED: failed-test response missing or truncated.');
-      tests.push(...results.value.map(failureSummary));
+      const sampleId = functionalSamples.find(id => run.name === `Mocked functional sample checks (not live E2E): ${id}`);
+      for (const result of results.value) {
+        const summary = failureSummary(result);
+        if (summary.test.startsWith('SampleFunctionalTests.') && !sampleId) {
+          throw new Error('BLOCKED: functional failure has no verified sample association; descriptive per-sample test runs are required.');
+        }
+        const runName = sampleId || run.name === 'Sample E2E offline checks' ||
+          run.name === 'Live sample flows (ten required cases across eleven projects)' ? run.name : 'Test run name redacted';
+        tests.push({ testRunId: run.id, testRun: runName, ...(sampleId ? { sampleId } : {}), ...summary });
+      }
     }
   }
   if (succeeded) {

@@ -114,15 +114,17 @@ stages:
               pwsh: true
               filePath: scripts\Test-SampleFunctional.ps1
               arguments: '-ResultsDirectory "$(Common.TestResultsDirectory)\sample-functional"'
-          - task: PublishTestResults@2
-            condition: succeededOrFailed()
-            inputs:
-              testResultsFormat: VSTest
-              testResultsFiles: '$(Common.TestResultsDirectory)\sample-functional\*.trx'
-              failTaskOnFailedTests: true
-              failTaskOnMissingResultsFile: true
-              publishRunAttachments: false
-              testRunTitle: Mocked functional sample checks (not live E2E)
+          - ${{ each sample in split('API_MYORG,API_ANYORG,CLIENT_MYORG,CLIENT_ANYORG,ROLES,GROUPS,MULTI_API,HYBRID,BFF', ',') }}:
+              - task: PublishTestResults@2
+                displayName: Publish functional results for ${{ sample }}
+                condition: succeededOrFailed()
+                inputs:
+                  testResultsFormat: VSTest
+                  testResultsFiles: '$(Common.TestResultsDirectory)\sample-functional\${{ sample }}.trx'
+                  failTaskOnFailedTests: true
+                  failTaskOnMissingResultsFile: true
+                  publishRunAttachments: false
+                  testRunTitle: 'Mocked functional sample checks (not live E2E): ${{ sample }}'
           - task: PowerShell@2
             displayName: Report live-test scope
             inputs:

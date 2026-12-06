@@ -43,6 +43,17 @@ update's history; artifact names alone are not trusted. Artifacts are retained f
 Missing or expired evidence after package edits blocks setup rather
 than regenerating evidence at the upgraded version. Immutability checks are not a
 security sandbox against an agent with workspace write access; review the diff.
+Already-open upgrades may migrate their branch-hashed v1 cache only after checking
+its original references/version against the immutable parent, verifying that its
+discovery is not earlier than the immutable original parent commit, and validating original
+package/source provenance. Setup temporarily restores original project metadata
+for provenance validation and restores candidate bytes in `finally`; it never
+regenerates the evidence from upgraded files. Validated originals are then saved
+under the new key and published for subsequent review/repair sessions.
+Maintenance branches use installed default-branch setup helpers with the candidate
+repository root explicitly supplied. This lets older open PRs migrate without
+editing their harness files. Maintainer-authored harness PRs validate their new
+helper implementation before installation.
 
 The implementer must invoke the read-only sample-planner before editing. The
 planner maps each selected sample's calls to both exact IdWeb revisions and
@@ -113,6 +124,10 @@ accepting success or dispatching a repair. Success must contain all three requir
 test groups with exactly 10/30/10 passing cases; an offline-only green run is not sufficient.
 Failure feedback includes methods/scenarios, source locations,
 counts and allowlisted diagnostic codes, never raw logs, browser contents or secrets.
+The existing Graph error classifications are preserved. Functional results are
+published separately with allowlisted sample IDs, so shared methods retain their
+actual sample association and Azure test-run ID. Legacy ambiguous functional runs
+block repair instead of guessing which sample failed.
 Missing authentication, mismatched/stale results and insufficient evidence stop
 automation explicitly. Generic redacted messages or task names alone do not authorize
 a blind repair. A sign-in timeout alone is not proof of an SDK regression.

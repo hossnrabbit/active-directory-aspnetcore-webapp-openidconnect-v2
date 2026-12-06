@@ -83,7 +83,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Cannot create trusted baseline fixture.' }
     $pristineContext = Get-MaintenanceEvidenceContext -BaseRef trusted-master -RepositoryRoot $scratch
     Assert-True ($pristineContext.anchor -ceq $catalogCommit -and $pristineContext.baseline -ceq $catalogCommit) 'Standalone pristine master setup must remain supported.'
-    & git -C $scratch -c user.name=HarnessTest -c user.email=harness@example.invalid -c commit.gpgsign=false commit --quiet --allow-empty -m 'Initial update plan'
+    $baselineTime = & git -C $scratch show -s --format=%ct $catalogCommit
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot read original baseline fixture timestamp.' }
+    $savedCommitterDate = $env:GIT_COMMITTER_DATE
+    try {
+        $env:GIT_COMMITTER_DATE = [DateTimeOffset]::FromUnixTimeSeconds([long]$baselineTime + 60).ToString('o')
+        & git -C $scratch -c user.name=HarnessTest -c user.email=harness@example.invalid -c commit.gpgsign=false commit --quiet --allow-empty -m 'Initial update plan'
+    } finally {
+        $env:GIT_COMMITTER_DATE = $savedCommitterDate
+    }
     if ($LASTEXITCODE -ne 0) { throw 'Cannot create update anchor fixture.' }
     $anchorCommit = (& git -C $scratch rev-parse HEAD).Trim()
     $context = Get-MaintenanceEvidenceContext -BaseRef trusted-master -RepositoryRoot $scratch
@@ -164,6 +172,8 @@ try {
     & git -C $scratch add Unexpected.csproj
     if ($LASTEXITCODE -ne 0) { throw 'Cannot stage unknown-project fixture.' }
     Assert-Throws { Get-MaintenanceCatalog -RepositoryRoot $scratch } '*Uncataloged projects*'
+    & git -C $scratch rm --quiet --force -- Unexpected.csproj
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot remove the completed unknown-project fixture.' }
     Write-Host 'PASS: original and cleanup-compatible layouts; required-project and uncataloged-project failures.'
     $sources = Join-Path $scratch 'synthetic-source'
     & git init --quiet $sources
@@ -226,8 +236,32 @@ try {
         schemaVersion = 1
         sourceProvenance = 'nuget-commit'
         destination = 'Azure-Samples/active-directory-aspnetcore-webapp-openidconnect-v2'
+        discoveredAtUtc = [DateTimeOffset]::FromUnixTimeSeconds([long]$baselineTime + 1).ToString('o')
         packages = $coordinatedEntries
     }
+    $coordinatedFixture | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $coordinatedPath
+    Test-MaintenanceOriginalBaseline -CoordinatedManifest $coordinatedPath -BaselineCommit $catalogCommit -ValidateLegacyDiscovery -RepositoryRoot $scratch
+    $externalHelperDirectory = Join-Path $scratch 'copied-harness\deeper'
+    New-Item -ItemType Directory -Path $externalHelperDirectory -Force | Out-Null
+    $externalHelper = Join-Path $externalHelperDirectory 'Maintenance.Common.ps1'
+    Copy-Item -LiteralPath (Join-Path $root 'scripts\Maintenance.Common.ps1') -Destination $externalHelper
+    & {
+        . $externalHelper
+        $externalContext = Get-MaintenanceEvidenceContext -BaseRef trusted-master -RepositoryRoot $scratch
+        Assert-True ($externalContext.anchor -ceq $anchorCommit -and $externalContext.baseline -ceq $catalogCommit) 'Installed helper location must not change candidate evidence provenance.'
+        Test-MaintenanceOriginalBaseline -CoordinatedManifest $coordinatedPath -BaselineCommit $catalogCommit -ValidateLegacyDiscovery -RepositoryRoot $scratch
+    }
+    $savedPackage = [IO.File]::ReadAllBytes($coordinatedEntries[0].manifestPath)
+    $changedPackage = Get-Content -LiteralPath $coordinatedEntries[0].manifestPath -Raw | ConvertFrom-Json
+    $changedPackage.samples[0].originalVersion = '98.0.0'
+    $changedPackage | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $coordinatedEntries[0].manifestPath
+    Assert-Throws { Test-MaintenanceOriginalBaseline -CoordinatedManifest $coordinatedPath -BaselineCommit $catalogCommit -RepositoryRoot $scratch } '*immutable original project references/version*'
+    [IO.File]::WriteAllBytes($coordinatedEntries[0].manifestPath, $savedPackage)
+    $discovered = $coordinatedFixture.discoveredAtUtc
+    $coordinatedFixture.discoveredAtUtc = [DateTimeOffset]::FromUnixTimeSeconds(0).ToString('o')
+    $coordinatedFixture | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $coordinatedPath
+    Assert-Throws { Test-MaintenanceOriginalBaseline -CoordinatedManifest $coordinatedPath -BaselineCommit $catalogCommit -ValidateLegacyDiscovery -RepositoryRoot $scratch } '*legacy evidence predates*'
+    $coordinatedFixture.discoveredAtUtc = $discovered
     $coordinatedFixture | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $coordinatedPath
     & $validator -CoordinatedManifest $coordinatedPath -SetupCheck
     Assert-Throws { & $validator -CoordinatedManifest $coordinatedPath } '*Package changes are outside*'
