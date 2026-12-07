@@ -2,7 +2,7 @@ name: Copilot setup steps
 
 on:
   push:
-    branches: [test/idweb-harness-e2e]
+    branches: [master]
     paths: [.github/workflows/copilot-setup-steps.yml]
   workflow_dispatch:
   pull_request:
@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   copilot-setup-steps:
@@ -19,6 +20,8 @@ jobs:
       - uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3.7.0
         with:
           persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-dotnet@55ec9447dda3d1cf6bd587150f3262f30ee10815 # v3.4.2
         with:
           dotnet-version: |
@@ -33,47 +36,117 @@ jobs:
         env:
           CONTEXT_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
-          $branch = git branch --show-current
-          if (!$branch) { $branch = $env:CONTEXT_BRANCH }
-          if (!$branch -or $branch -eq 'HEAD') { throw 'Cannot identify the maintenance branch.' }
-          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($branch))).ToLowerInvariant()
-          "key=idweb-original-v1-$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          git fetch --quiet origin refs/heads/master:refs/remotes/origin/master
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch the trusted default branch.' }
+          $branch = $env:CONTEXT_BRANCH
+          if (!$branch -or $branch -eq 'HEAD') { throw 'Cannot identify the branch for legacy evidence migration.' }
+          if ($branch.StartsWith('copilot/')) {
+            $helperSource = (git show origin/master:scripts/Maintenance.Common.ps1) -join "`n"
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot load installed trusted setup helpers for the maintenance candidate.' }
+          } else {
+            $helperSource = Get-Content -LiteralPath scripts/Maintenance.Common.ps1 -Raw
+          }
+          $helper = Join-Path $env:RUNNER_TEMP 'maintenance-common.ps1'
+          [IO.File]::WriteAllText($helper, $helperSource)
+          . $helper
+          $context = Get-MaintenanceEvidenceContext -RepositoryRoot $PWD
+          $key = Get-MaintenanceEvidenceKey -Branch $context.anchor -BaselineCommit $context.baseline -RepositoryRoot $PWD
+          "key=$key" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "baseline=$($context.baseline)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "anchor=$($context.anchor)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          $legacyHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($branch))).ToLowerInvariant()
+          "legacy-key=idweb-original-v1-$legacyHash" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
       - name: Preserve original evidence across repair sessions
         id: original-evidence
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .maintenance-evidence
           key: ${{ steps.evidence-key.outputs.key }}
+      - name: Restore original evidence across workflow cache scopes
+        id: evidence-artifact
+        if: steps.original-evidence.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE_KEY: ${{ steps.evidence-key.outputs.key }}
+          EVIDENCE_ANCHOR: ${{ steps.evidence-key.outputs.anchor }}
+          BASELINE_COMMIT: ${{ steps.evidence-key.outputs.baseline }}
+        run: |
+          $response = gh api "repos/${{ github.repository }}/actions/artifacts?name=$($env:EVIDENCE_KEY)&per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: cannot inspect original evidence artifacts.' }
+          $artifacts = $response | ConvertFrom-Json
+          if ($artifacts.total_count -gt 100) { throw 'SETUP_BLOCKED: evidence artifact lookup is truncated.' }
+          $original = $artifacts.artifacts | Where-Object { $_.name -ceq $env:EVIDENCE_KEY -and !$_.expired } | Sort-Object id | Select-Object -First 1
+          if ($original) {
+            $runResponse = gh api "repos/${{ github.repository }}/actions/runs/$($original.workflow_run.id)"
+            if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: cannot authenticate the original evidence producer.' }
+            . (Join-Path $env:RUNNER_TEMP 'maintenance-common.ps1')
+            Test-MaintenanceEvidenceProducer -Run ($runResponse | ConvertFrom-Json) -Anchor $env:EVIDENCE_ANCHOR -BaselineCommit $env:BASELINE_COMMIT -RepositoryRoot $PWD
+            $artifactDirectory = Join-Path $env:RUNNER_TEMP 'maintenance-original'
+            gh run download $original.workflow_run.id --repo '${{ github.repository }}' --name $env:EVIDENCE_KEY --dir $artifactDirectory
+            if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: cannot restore the immutable original evidence artifact.' }
+            $archive = Join-Path $artifactDirectory 'maintenance-original.tar.gz'
+            $paths = @(tar -tzf $archive)
+            if ($LASTEXITCODE -ne 0 -or !$paths.Count -or @($paths | Where-Object { $_ -notlike '.maintenance-evidence/*' -or $_ -match '(^|/)\.\.(/|$)' }).Count) {
+              throw 'SETUP_BLOCKED: original evidence archive has invalid paths.'
+            }
+            tar -xzf $archive
+            if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: original evidence archive extraction failed.' }
+            "restored=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          }
+      - name: Restore legacy original evidence for already-open upgrades
+        id: legacy-evidence
+        if: steps.original-evidence.outputs.cache-hit != 'true' && steps.evidence-artifact.outputs.restored != 'true'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .maintenance-evidence
+          key: ${{ steps.evidence-key.outputs.legacy-key }}
+      - name: Authenticate legacy cache producer before migration
+        if: steps.legacy-evidence.outputs.cache-hit == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTEXT_BRANCH: ${{ github.head_ref || github.ref_name }}
+          LEGACY_KEY: ${{ steps.evidence-key.outputs.legacy-key }}
+          EVIDENCE_ANCHOR: ${{ steps.evidence-key.outputs.anchor }}
+          BASELINE_COMMIT: ${{ steps.evidence-key.outputs.baseline }}
+        run: |
+          . (Join-Path $env:RUNNER_TEMP 'maintenance-common.ps1')
+          $response = gh api "repos/${{ github.repository }}/actions/caches?key=$($env:LEGACY_KEY)&per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: cannot inspect legacy cache provenance.' }
+          $metadata = $response | ConvertFrom-Json
+          $caches = @($metadata.actions_caches | Where-Object key -CEQ $env:LEGACY_KEY)
+          if ($metadata.total_count -gt 100 -or $caches.Count -ne 1) { throw 'SETUP_BLOCKED: legacy cache identity is ambiguous.' }
+          $headFilter = [Uri]::EscapeDataString("hossnrabbit:$($env:CONTEXT_BRANCH)")
+          $response = gh api "repos/${{ github.repository }}/pulls?state=open&base=master&head=$headFilter&per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: cannot identify the legacy cache candidate PR.' }
+          $pulls = @($response | ConvertFrom-Json)
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $pulls.Count -ne 1 -or $pulls[0].head.sha -cne $head -or
+              $pulls[0].head.repo.full_name -cne '${{ github.repository }}') { throw 'SETUP_BLOCKED: legacy cache candidate PR is ambiguous or stale.' }
+          $branchFilter = [Uri]::EscapeDataString($env:CONTEXT_BRANCH)
+          $response = gh api "repos/${{ github.repository }}/actions/runs?branch=$branchFilter&per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: cannot inspect legacy cache producers.' }
+          $runs = $response | ConvertFrom-Json
+          if ($runs.total_count -gt 100) { throw 'SETUP_BLOCKED: legacy producer lookup is truncated.' }
+          $producer = Get-MaintenanceLegacyEvidenceProducer -Cache $caches[0] -Runs $runs.workflow_runs -PullRequestNumber $pulls[0].number -Branch $env:CONTEXT_BRANCH -Anchor $env:EVIDENCE_ANCHOR -BaselineCommit $env:BASELINE_COMMIT -RepositoryRoot $PWD
+          Write-Host "Validated legacy producer run $($producer.id) for PR $($pulls[0].number)."
       - name: Prepare original latest stable IdWeb family evidence
         id: source-evidence
         shell: pwsh
         env:
-          ORIGINAL_EVIDENCE_RESTORED: ${{ steps.original-evidence.outputs.cache-hit }}
+          ORIGINAL_EVIDENCE_RESTORED: ${{ steps.original-evidence.outputs.cache-hit == 'true' || steps.evidence-artifact.outputs.restored == 'true' || steps.legacy-evidence.outputs.cache-hit == 'true' }}
+          BASELINE_COMMIT: ${{ steps.evidence-key.outputs.baseline }}
+          EVIDENCE_ANCHOR: ${{ steps.evidence-key.outputs.anchor }}
+          LEGACY_RESTORED: ${{ steps.legacy-evidence.outputs.cache-hit }}
         run: |
           if ('${{ github.repository }}' -cne 'hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2') { throw 'Wrong sample destination.' }
+          . (Join-Path $env:RUNNER_TEMP 'maintenance-common.ps1')
           $manifest = Join-Path $PWD '.maintenance-evidence/coordinated-manifest.json'
           if ($env:ORIGINAL_EVIDENCE_RESTORED -ne 'true') {
-            . ./scripts/Maintenance.Common.ps1
-            git fetch --quiet --depth=1 origin refs/heads/test/idweb-harness-e2e
-            if ($LASTEXITCODE -ne 0) { throw 'Cannot verify pristine baseline before evidence preparation.' }
-            $catalog = Get-MaintenanceCatalog
+            $catalog = Get-MaintenanceCatalog -RepositoryRoot $PWD
             foreach ($path in $catalog.projects) {
-              $start = [Diagnostics.ProcessStartInfo]::new('git')
-              $start.WorkingDirectory = $PWD.Path
-              $start.RedirectStandardOutput = $true
-              $start.UseShellExecute = $false
-              $start.ArgumentList.Add('show')
-              $start.ArgumentList.Add("FETCH_HEAD:$path")
-              $reader = [Diagnostics.Process]::Start($start)
-              $bytes = [IO.MemoryStream]::new()
-              try {
-                $reader.StandardOutput.BaseStream.CopyTo($bytes)
-                $reader.WaitForExit()
-                if ($reader.ExitCode -ne 0) { throw 'Cannot read original project baseline.' }
-                $bytes.Position = 0
-                $baseline = [xml]::new()
-                $baseline.Load($bytes)
-              } finally { $bytes.Dispose(); $reader.Dispose() }
+              $baseline = Get-MaintenanceProjectAtCommit -Commit $env:BASELINE_COMMIT -Project $path -RepositoryRoot $PWD
               [xml] $candidate = Get-Content -LiteralPath $path -Raw
               foreach ($reference in $baseline.SelectNodes('//PackageReference')) {
                 if ($reference.Include -in $catalog.packages) {
@@ -90,12 +163,43 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Source evidence must remain ignored.' }
           "MAINTENANCE_COORDINATED_MANIFEST=$manifest" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $evidence = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+          Test-MaintenanceOriginalBaseline -CoordinatedManifest $manifest -BaselineCommit $env:BASELINE_COMMIT -ValidateLegacyDiscovery:($env:LEGACY_RESTORED -eq 'true') -RepositoryRoot $PWD
+          $originalBytes = @{}
+          try {
+            foreach ($path in (Get-MaintenanceCatalog -RepositoryRoot $PWD).projects) {
+              $originalBytes[$path] = [IO.File]::ReadAllBytes((Join-Path $PWD $path))
+              (Get-MaintenanceProjectAtCommit -Commit $env:BASELINE_COMMIT -Project $path -RepositoryRoot $PWD).Save((Join-Path $PWD $path))
+            }
+            ./scripts/Validate-Maintenance.ps1 -CoordinatedManifest $manifest -SetupCheck
+          } finally {
+            foreach ($path in $originalBytes.Keys) { [IO.File]::WriteAllBytes((Join-Path $PWD $path), $originalBytes[$path]) }
+          }
           $evidence.packages | Select-Object package, targetVersion, applicability | Format-Table -AutoSize
+      - name: Package original evidence with source file modes preserved
+        if: steps.original-evidence.outputs.cache-hit != 'true' && steps.evidence-artifact.outputs.restored != 'true'
+        shell: pwsh
+        run: |
+          tar -czf (Join-Path $env:RUNNER_TEMP 'maintenance-original.tar.gz') .maintenance-evidence
+          if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: cannot archive original evidence.' }
+      - name: Publish original evidence before agents or reviews start
+        if: steps.original-evidence.outputs.cache-hit != 'true' && steps.evidence-artifact.outputs.restored != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.evidence-key.outputs.key }}
+          path: ${{ runner.temp }}/maintenance-original.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Save original evidence before agents or reviews start
+        if: steps.original-evidence.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .maintenance-evidence
+          key: ${{ steps.evidence-key.outputs.key }}
       - name: Disposable coordinated package build smoke
         shell: pwsh
         run: |
-          . ./scripts/Maintenance.Common.ps1
-          $catalog = Get-MaintenanceCatalog
+          . (Join-Path $env:RUNNER_TEMP 'maintenance-common.ps1')
+          $catalog = Get-MaintenanceCatalog -RepositoryRoot $PWD
           $evidence = Get-Content -LiteralPath $env:MAINTENANCE_COORDINATED_MANIFEST -Raw | ConvertFrom-Json
           $versions = @{}
           foreach ($entry in @($evidence.packages | Where-Object selected)) { $versions[$entry.package] = $entry.targetVersion }
@@ -113,7 +217,7 @@ jobs:
           } finally {
             foreach ($path in $original.Keys) { [IO.File]::WriteAllBytes((Join-Path $PWD $path), $original[$path]) }
           }
-          if ('${{ steps.original-evidence.outputs.cache-hit }}' -ne 'true') {
+          if ('${{ steps.original-evidence.outputs.cache-hit }}' -ne 'true' -and '${{ steps.evidence-artifact.outputs.restored }}' -ne 'true' -and '${{ steps.legacy-evidence.outputs.cache-hit }}' -ne 'true') {
             ./scripts/Validate-Maintenance.ps1 -CoordinatedManifest $env:MAINTENANCE_COORDINATED_MANIFEST -SetupCheck
           }
           if (@(git status --porcelain).Count) { throw 'Trusted setup left tracked/untracked sample changes.' }
