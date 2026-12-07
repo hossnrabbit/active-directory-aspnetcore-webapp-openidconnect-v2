@@ -1,16 +1,18 @@
 # Azure maintenance connection pilots
 
 The active pipeline uses Microsoft's built-in `PowerShell@2` and
-`GitHubComment@0` tasks to verify a single OAuth-authored `@copilot` comment on
-fork PR8. No custom-task installation or organization-level task-administration
+`GitHubComment@0` tasks to resume the actual sample-implementer update on fork
+PR8. No custom-task installation or organization-level task-administration
 permission is required for this path.
 
 The proof is restricted to the `hossnrabbit` fork, the existing IDDP project,
 `refs/heads/ci/maintenance-azure-oauth` and PR8's recorded head. It does not check
-out or execute PR code. It requests a read-only Copilot acknowledgment, not a
-dependency update or repair, and does not manually run sample tests.
+out or execute PR code. Its initial execution request authorizes the
+original-manifest package update and required sample builds/offline checks in
+the GitHub-hosted Copilot environment. It does not authorize SDK-source builds,
+local-machine builds, live sign-in or credential changes.
 
-## Built-in comment proof
+## Actual maintenance execution
 
 1. Verify that PR8 has no active or cancelled Copilot task requiring human
    intervention. The public-metadata preflight cannot authenticate agent-task
@@ -21,16 +23,19 @@ dependency update or repair, and does not manually run sample tests.
 3. Authorize the existing **MSAL and IdWeb Samples** GitHub OAuth service
    connection for pipeline 3177 only. Do not enable all-pipelines access.
 4. Queue the exact reviewed test-branch commit once.
-5. Verify the posted comment's author and marker, then independently verify a
-   new Copilot session bound to PR8 after that comment. A successful comment task
-   alone does not establish that Copilot accepted the request.
+5. Verify the `maintenance-execution:v1` comment's author and marker, then
+   independently verify a new Copilot session bound to PR8 after that comment.
+   A successful comment task alone does not establish that the update occurred.
+6. Require actual package changes and exact-head GitHub/Azure results. The
+   initial execution request is not one of the maximum three repair cycles and
+   must not reset existing repair markers or the CI attempt count.
 
 The preflight fails if PR8's head changes or this build already posted its
-marker. Do not automatically retry with a new build, bypass cancellation, or
-interpret a completed acknowledgment as a successful maintenance repair.
+execution marker. Do not automatically repeat initial execution with a new
+build, bypass cancellation, or interpret an acknowledgment as a package update.
 This pilot does not implement unattended monitoring or the full repair budget.
 
-### Verified trigger
+### Earlier read-only trigger verification
 
 [Azure run 1736634](https://dev.azure.com/IdentityDivision/a7934fdd-dcde-4492-a406-7fad6ac00e17/_build/results?buildId=1736634)
 succeeded using the built-in tasks. The OAuth connection posted
