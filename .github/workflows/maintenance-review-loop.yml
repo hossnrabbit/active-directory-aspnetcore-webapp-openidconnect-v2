@@ -1,51 +1,45 @@
-name: Autonomous maintenance review loop
+name: Bounded maintenance CI retries
 
 on:
-  pull_request_target:
-    types: [opened, edited, synchronize, reopened, ready_for_review]
-    branches: [master]
+  workflow_run:
+    workflows: [Maintenance validation, .NET]
+    types: [completed]
   workflow_dispatch:
-    inputs:
-      pull_request:
-        description: Opted-in maintenance PR number targeting master in this fork
-        required: true
-        type: string
 
 permissions:
   contents: read
 
-concurrency:
-  group: maintenance-review-loop-${{ github.event.pull_request.number || inputs.pull_request }}
-  cancel-in-progress: false
-
 jobs:
-  review-and-repair:
+  regression-checks:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: node --test .github/scripts/*.test.cjs
+  retry-failed-ci:
     if: >-
       github.repository == 'hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2' &&
-      ((github.event_name == 'workflow_dispatch' && github.actor == 'hossnrabbit' && github.ref == 'refs/heads/master') ||
-       (github.event_name == 'pull_request_target' &&
-        github.event.pull_request.head.repo.full_name == github.repository &&
-        startsWith(github.event.pull_request.head.ref, 'copilot/') &&
-        contains(github.event.pull_request.body, '<!-- maintenance-autonomy:v1 -->')))
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.event == 'pull_request' &&
+      startsWith(github.event.workflow_run.head_branch, 'copilot/')
     runs-on: ubuntu-latest
-    timeout-minutes: 100
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: read
+    concurrency:
+      group: maintenance-ci-retry-${{ github.event.workflow_run.id }}
+      cancel-in-progress: false
     steps:
-      - uses: actions/checkout@a37ce9120846195fa4ece8f58b268e6043cb2f26 # v3.7.0
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: master
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - name: Require supported agent authentication
+      - name: Retry only failed current-head CI jobs within the persisted budget
         env:
-          GH_TOKEN: ${{ secrets.MAINTENANCE_AGENT_USER_TOKEN }}
-        run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo 'BLOCKED: configure an approved GitHub App user-to-server credential; GITHUB_TOKEN and installation tokens cannot start agent tasks.'
-            exit 1
-          fi
-          gh event listen --help > /dev/null
-      - name: Observe and repair the same PR without manual continuation
-        env:
-          GH_TOKEN: ${{ secrets.MAINTENANCE_AGENT_USER_TOKEN }}
-          MAINTENANCE_AZURE_DEVOPS_TOKEN: ${{ secrets.MAINTENANCE_AZURE_DEVOPS_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pull_request }}
-        run: node .github/scripts/maintenance-review-loop.cjs "$PR_NUMBER" --watch
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/maintenance-ci-retry.cjs

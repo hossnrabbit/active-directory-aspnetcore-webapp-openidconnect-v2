@@ -6,6 +6,62 @@ same-repository pull requests targeting master. It is independent of sample
 cleanup. Installing it does not change sample dependencies, credentials,
 registration scripts, review policies or merge requirements.
 
+## Harness And Repair Loop
+
+Workflows run the checks; the trusted controller watches their results and asks
+the implementer to fix evidence-backed sample defects on the **same PR**.
+
+```mermaid
+flowchart LR
+    Start["Maintainer starts a dependency-maintenance task"]
+
+    subgraph Upgrade["Prepare and upgrade"]
+        Prepare["Setup + planner<br/>Discover IdWeb versions, preserve original evidence<br/>and compare SDK changes against sample code"]
+        PR["Implementer updates dependencies and sample code<br/>Opens or updates the SAME opted-in PR"]
+        Prepare --> PR
+    end
+
+    subgraph Validation["Automatic validation on each PR update"]
+        GitHub["GitHub Actions + native Copilot review<br/>Builds, harness checks and code review"]
+        Azure["Azure DevOps sample pipeline<br/>10 offline + 30 functional + 10 live tests<br/>Protected lab credentials from Key Vault"]
+    end
+
+    subgraph RepairLoop["Trusted observation and repair"]
+        Controller["Azure controller verifies current-revision failures<br/>Posts fixed generic feedback with sanitized evidence"]
+        Result{"Outcome?"}
+        Fix["Resume implementer on SAME PR<br/>Use original evidence, fix sample code,<br/>validate and push; maximum 3 repair cycles"]
+        Controller --> Result
+        Result -- Pending --> Controller
+        Result -- Actionable sample defect or review finding --> Fix
+    end
+
+    Start --> Prepare
+    PR --> GitHub
+    PR --> Azure
+    GitHub --> Controller
+    Azure --> Controller
+    Fix -- New commit reruns validation --> PR
+    Result -- All checks pass and findings addressed --> Done["Ready for maintainer review<br/>No automatic approval or merge"]
+    Result -- Out of scope, missing evidence or exhausted budget --> Stop["BLOCKED / PARTIAL<br/>Maintainer intervention required"]
+```
+
+- **Bounded automation:** no overlapping repairs; original evidence and the
+  three-cycle budget survive agent sessions. Eligible failed GitHub Maintenance
+  validation jobs also have a separate limit of three total CI attempts.
+- **Safe failure handling:** credential, policy, infrastructure and runner issues
+  are escalated, not hidden by weaker tests or speculative sample edits. Only the
+  protected pipeline reads lab secrets; the controller does not reset passwords
+  or automatically retry Azure stages.
+- **Verified success:** all 50 cases and current-head review dispositions are
+  required. The collector rejects missing or duplicate test runs, including extra
+  history retained by Azure stage retries, even if the build summary is green.
+
+Activation: install the harness and bounded CI retry workflow on master, then use
+the trusted fork-branch Azure feedback pipeline and its existing GitHub OAuth
+connection. See [controller deployment](../build/maintenance-controller/README.md).
+Existing PR tests run independently. A passing scanner or comment-only trigger
+does not prove an actual repair. No automatic merge is enabled.
+
 ## Scope
 
 The catalog in scripts/maintenance-samples.json identifies thirteen eligible
@@ -141,30 +197,59 @@ The agent may repair evidence-backed sample code, but cannot weaken tests, skip
 cases or change authentication policies to obtain green checks. Native review
 setup failures are also reported instead of waiting indefinitely.
 
-Cancelling an agent task bound to the PR stops CI retries, repair requests and
-description cleanup, even if the task pushed a new head before cancellation.
-New tasks or controller restarts alone do not authorize resuming. To resume, the
-verified maintainer user running the controller must explicitly post a PR comment
-containing only `<!-- maintenance-resume:v1 task=TASK_ID -->`, using the newest
-cancelled PR task's exact ID, after that task's cancellation. Then restart the
-controller. Missing task ordering or cancellation timestamps fail closed. An
-untrusted comment, an older authorization or another PR's task cannot resume work;
-a subsequent cancellation requires fresh authorization. Repair budgets are unchanged.
+Observed cancellation stops CI retries and repair requests even if the task pushed
+a new head. The Azure scanner conservatively blocks branches with cancelled
+Copilot workflows and does not implement automatic resume. New sessions and
+controller restarts do not authorize resuming or reset the repair budget.
+The legacy diagnostic CLI additionally supports private task-level inspection and
+explicit maintainer resume markers when separately authorized; that private API
+capability is not supplied by GitHubComment or anonymous workflow metadata.
 
-The maintenance-review-loop.yml workflow starts automatically for opted-in
-same-repository `copilot/` PRs targeting master; manual dispatch remains available.
-It uses `pull_request_target` only to observe metadata and always checks out trusted
-master controller code, never the PR's code. Before enabling it, configure an approved GitHub App user-to-server
-credential as MAINTENANCE_AGENT_USER_TOKEN for a maintainer with repository write
-access. GitHub agent initiation does not support GITHUB_TOKEN or App installation
-tokens. The Azure failure collector additionally requires
-MAINTENANCE_AZURE_DEVOPS_TOKEN from an approved short-lived read credential.
-Arrange secure renewal for that credential; an expired token fails closed.
-Do not add a PAT, reuse lab credentials or copy a local login into Actions secrets.
-Neither credential is supplied or provisioned by this change. Until authorized
-credentials exist and this workflow is installed on master, unattended repair is
-blocked; mocked regression tests are not proof of hosted activation.
-No scheduler or initial-task automation is supplied here.
+The [maintenance-review-loop.yml workflow](../.github/workflows/maintenance-review-loop.yml)
+starts after GitHub Maintenance validation or .NET completes for an opted-in
+same-repository `copilot/` PR targeting master. It uses `workflow_run` and checks
+out trusted master code, never PR code or PR-produced artifacts. Manual dispatch
+runs controller regressions only.
+
+That workflow now only performs bounded failed-job CI retries with GITHUB_TOKEN.
+It never initiates Copilot or retrieves user credentials. Manual dispatch runs
+controller regressions; it does not dispatch a custom repair prompt.
+
+### Generic Azure feedback and harness diagnosis
+
+The separate Azure pipeline 3177 runs every fifteen minutes from the reviewed fork
+branch. Its exclusive project-environment lock covers scanning and publication.
+It posts a fixed GitHubComment notification through the existing **MSAL and IdWeb
+Samples** OAuth connection, authorized for that pipeline only. It reads private
+Azure build/test results with the job's System.AccessToken. There is no additional
+GitHub App, PAT, rotating secret store or organization-level custom task.
+
+The [feedback scanner](../.github/scripts/maintenance-feedback.cjs) correlates
+current GitHub workflow heads, Azure PR merge revisions, completed public Copilot
+workflow metadata and durable trusted repair comments. It waits during active
+work, rejects cancelled or unapproved execution, avoids duplicate notices and
+limits same-PR repair requests to three across sessions. It rechecks metadata
+immediately before emitting the comment inputs. Public workflow metadata does
+not expose every private agent-task transition; missing observations block rather
+than authorize speculative dispatch. Closed PRs are never reopened.
+
+The implementer follows [AGENTS.md's failure-handling contract](../AGENTS.md#failure-handling-contract),
+not bespoke instructions in a pipeline. The comment contains generated metadata
+and bounded sanitized evidence only. Sample compatibility defects may be repaired
+on the same PR; setup, tool, proxy, evidence, permissions and policy failures must
+be diagnosed as harness/infrastructure blockers, not hidden by sample edits.
+
+The implementer's explicit tool allowlist includes `github/*` for supported
+repo-scoped **read-only** GitHub MCP access. A blocked CLI network probe must not
+be mistaken for proof that these tools or platform-managed publication are
+unavailable. The existing GitHub-hosted setup/agent environment is explicitly
+approved for sample builds and offline checks, not SDK-source builds, shared
+developer-machine builds or live authentication.
+
+An unstarted repair, unchanged repair, empty upgrade or failed CI retry handler
+surfaces a bounded harness diagnostic. A maintainer can then fix the versioned
+harness; the release agent must not edit its own guardrails. No new PR, task or
+budget reset is a recovery mechanism.
 
 ## Validation
 

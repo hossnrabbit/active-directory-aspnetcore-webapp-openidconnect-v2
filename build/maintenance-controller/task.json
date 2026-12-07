@@ -1,0 +1,27 @@
+{
+  "id": "3e29364e-d1ce-4a82-97b5-337a2710c568",
+  "name": "IdentitySamplesMaintenanceController",
+  "friendlyName": "Identity samples trusted maintenance controller",
+  "description": "Fork-only, read-only verification of the existing GitHub OAuth connection and Azure job authentication.",
+  "helpMarkDown": "Uses approved Azure service connections at runtime. Never executes pull-request code or publishes credentials.",
+  "category": "Utility",
+  "visibility": ["Build"],
+  "author": "Identity samples maintainers",
+  "version": { "Major": 1, "Minor": 0, "Patch": 0 },
+  "instanceNameFormat": "Verify fork maintenance authentication",
+  "minimumAgentVersion": "3.232.0",
+  "runsOn": ["Agent"],
+  "inputs": [
+    {
+      "name": "githubConnection",
+      "type": "connectedService:github:OAuth",
+      "label": "Existing GitHub OAuth connection",
+      "required": true,
+      "helpMarkDown": "Authorize this specific pipeline; do not grant all-pipelines access."
+    }
+  ],
+  "execution": {
+    "Node24": { "target": "index.cjs" },
+    "Node20_1": { "target": "index.cjs" }
+  }
+}
