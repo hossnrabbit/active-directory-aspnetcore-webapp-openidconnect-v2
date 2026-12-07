@@ -60,7 +60,10 @@ with disposable local fixtures. These authorized harness tests do not regenerate
 original evidence and are not prohibited SDK tests. Do not skip them or the
 subsequent original-manifest candidate -Build check.
 Verify native automatic review is enabled for the base branch, including drafts and
-new pushes. Report unavailable configuration or review as pending, not approval.
+new pushes using AGENTS.md's trusted repository setup contract when ruleset
+administration is not exposed by read-only tools. Do not require a bespoke policy
+attestation comment or new administrator access on each PR. Report unavailable
+configuration or review as pending, not approval.
 Missing original evidence or required build checks still means BLOCKED/PARTIAL.
 Report NOT RUN for live authentication and unexecuted tests.
 Create the initial same-repository PR targeting master and reuse it for repairs;

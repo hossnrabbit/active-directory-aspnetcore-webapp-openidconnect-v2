@@ -48,7 +48,16 @@ and the planner reinvoked. Missing required implementation evidence or planner
 tools means BLOCKED, not permission to skip compatibility discovery.
 
 Before publishing, verify an active native Copilot automatic-review rule applies
-to the PR base branch with draft reviews and review-on-push enabled. Include exact
+to the PR base branch with draft reviews and review-on-push enabled. The trusted
+setup for this fork already provisioned active ruleset 28016625, "Maintenance PRs -
+automatic Copilot code review", for master with both options enabled. Ordinary
+implementer sessions may use this repository setup contract when their read-only
+tools cannot inspect ruleset administration; record configuration as NOT RECHECKED,
+not disabled. Do not demand new administrator access or block an otherwise
+validated initial candidate solely on an unsupported configuration-read probe.
+An observed disabled policy remains a blocker. Actual current-head native review
+after publication is still required; this setup record is not review approval.
+Include exact
 baseline/target SDK source links, compatibility findings, candidate commit/tree
 and build results in the PR so code review can inspect the evidence. Native review
 is asynchronous: the implementer owns the same PR through review and repair,

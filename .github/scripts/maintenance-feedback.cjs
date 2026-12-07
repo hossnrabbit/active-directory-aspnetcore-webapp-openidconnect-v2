@@ -73,10 +73,11 @@ function decideFeedback({ pr, runs, comments, status, build, now = Date.now() })
   if (azureFailed) failures.push({ kind: 'azure-samples', buildId: build.id });
   if (agentFailed) failures.push({ kind: 'harness-or-agent-workflow', runId: agents[0].id });
   const key = createHash('sha256').update(JSON.stringify({ head: pr.head.sha, failures })).digest('hex');
-  if (attempts.some(comment => comment.body.includes(`<!-- maintenance-signal:v1 key=${key} -->`))) {
-    return { state: 'WAIT', reason: 'This validation failure was already reported' };
-  }
   const previous = attempts.sort((a, b) => b.id - a.id)[0];
+  if (previous && (!Number.isFinite(Date.parse(agents[0].created_at)) ||
+      !Number.isFinite(Date.parse(previous.created_at)))) {
+    return { state: 'BLOCKED', reason: 'Cannot verify agent ordering after previous feedback' };
+  }
   if (previous && Date.parse(agents[0].created_at) <= Date.parse(previous.created_at)) {
     return now - Date.parse(previous.created_at) > 30 * 60 * 1000 ?
       { state: 'BLOCKED', reason: 'HARNESS_DIAGNOSTIC_REQUIRED: no new Copilot workflow observed after feedback' } :
@@ -84,6 +85,9 @@ function decideFeedback({ pr, runs, comments, status, build, now = Date.now() })
   }
   if (previous?.body.match(repairMarker)[1] === pr.head.sha) {
     return { state: 'BLOCKED', reason: 'HARNESS_DIAGNOSTIC_REQUIRED: repair ended without changing this head' };
+  }
+  if (attempts.some(comment => comment.body.includes(`<!-- maintenance-signal:v1 key=${key} -->`))) {
+    return { state: 'WAIT', reason: 'This validation failure was already reported' };
   }
   return { state: 'NOTIFY', number: pr.number, head: pr.head.sha, merge: pr.merge_commit_sha, cycle, key, failures };
 }

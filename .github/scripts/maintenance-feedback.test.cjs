@@ -70,6 +70,7 @@ test('missing agent observation and empty updates require harness diagnosis', ()
 test('same failure is idempotent and only trusted feedback consumes the budget', () => {
   const state = fixture(); const plan = decideFeedback(state);
   state.comments.push(comment(plan));
+  state.comments[0].created_at = '2026-12-07T12:00:30Z';
   assert.equal(decideFeedback(state).state, 'WAIT');
   state.comments[0].user.login = 'untrusted';
   assert.equal(decideFeedback(state).cycle, 1);
@@ -89,10 +90,21 @@ test('exactly three repair requests survive changing heads and agent sessions; a
 });
 test('a session that never starts or completes without a changed head is a harness blocker', () => {
   const state = fixture();
-  state.comments.push(comment({ ...decideFeedback(state), key: 'different' }));
+  state.comments.push(comment(decideFeedback(state)));
   assert.match(decideFeedback(state).reason, /without changing this head/);
   state.runs[0].created_at = '2026-12-07T10:00:00Z';
   assert.match(decideFeedback(state).reason, /no new Copilot workflow/);
+});
+test('ambiguous agent or feedback ordering cannot authorize another repair cycle', () => {
+  for (const change of [
+    state => { delete state.runs[0].created_at; },
+    state => { delete state.comments[0].created_at; }
+  ]) {
+    const state = fixture();
+    state.comments.push(comment({ ...decideFeedback(state), head: 'b'.repeat(40) }));
+    change(state);
+    assert.equal(decideFeedback(state).state, 'BLOCKED');
+  }
 });
 test('Azure failures require the exact pipeline, repository, merge revision and terminal failed build', () => {
   const original = fixture();
@@ -139,6 +151,25 @@ test('asynchronous Azure collection relays sanitized current-merge diagnostics, 
   assert.deepEqual(evidence.tests[0].codes, ['AADSTS50076']);
   assert.equal(evidence.tests[0].location, 'SignInSmokeTests.cs:line 42');
   assert.ok(!JSON.stringify(evidence).includes('secret_canary'));
+});
+test('asynchronous green Azure collection preserves the exact 10/30/10, eleven-run success contract', async () => {
+  const state = fixture();
+  const samples = { API_MYORG: 5, API_ANYORG: 6, CLIENT_MYORG: 2, CLIENT_ANYORG: 2,
+    ROLES: 3, GROUPS: 4, MULTI_API: 2, HYBRID: 2, BFF: 4 };
+  const runs = [
+    ['Sample E2E offline checks', 10],
+    ...Object.entries(samples).map(([id, count]) => [`Mocked functional sample checks (not live E2E): ${id}`, count]),
+    ['Live sample flows (ten required cases across eleven projects)', 10]
+  ].map(([name, count], index) => ({ id: index + 1, name, totalTests: count, passedTests: count, state: 'Completed' }));
+  const result = await collectAzureEvidence(async path => {
+    if (path.startsWith('/build/')) return { definition: { id: 3175 }, reason: 'pullRequest',
+      sourceBranch: 'refs/pull/10/merge', sourceVersion: state.pr.merge_commit_sha,
+      repository: { type: 'GitHub', id: repository }, status: 'completed', result: 'succeeded' };
+    if (path.startsWith('/test/runs?')) return { value: runs };
+    throw new Error('Successful evidence should not fetch private failure logs.');
+  }, { state: 'success', target_url:
+    'https://dev.azure.com/IdentityDivision/a7934fdd-dcde-4492-a406-7fad6ac00e17/_build/results?buildId=100' }, state.pr);
+  assert.deepEqual(result, { buildId: 100, mergeSha: state.pr.merge_commit_sha, totalTests: 50, passedTests: 50 });
 });
 test('missing CI retry execution surfaces a harness failure instead of waiting indefinitely', () => {
   const state = fixture(); state.runs[1].run_attempt = 1; state.now += 60 * 60 * 1000;

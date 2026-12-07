@@ -22,6 +22,10 @@ and same-PR repair. There are no PR-specific prompts or acknowledgment exercises
 - Create the project environment **IdentitySamples-Maintenance-Controller-Fork**,
   authorize only pipeline 3177, and install its **Exclusive lock** check.
   `lockBehavior: sequential` serializes scans and comment publication together.
+  Add a server-side **Branch control** check allowing only
+  `refs/heads/ci/maintenance-azure-oauth`. This source allowlist does not require
+  branch protection or modify repository policies. It rejects other source refs
+  before a privileged job can check out or execute their scripts.
 - The hosted job's `System.AccessToken` reads pipeline 3175 build/test evidence;
   it never retrieves the GitHub connection's credential.
 - Install the harness and
@@ -68,3 +72,19 @@ end-to-end verification with a newly authorized maintenance task.
 The optional custom task in this directory is an **inactive authentication
 probe**, not a dependency of this design. It was not installed; organization-level
 All Pools administration is unnecessary for the built-in comment path.
+
+### Hosted pilot evidence
+
+- [Scan 1736701](https://dev.azure.com/IdentityDivision/a7934fdd-dcde-4492-a406-7fad6ac00e17/_build/results?buildId=1736701)
+  passed. Its actual job token successfully read build, test-run and test-result
+  APIs. The actual scanner returned IDLE and the comment task was skipped.
+- [Scheduled scan 1736707](https://dev.azure.com/IdentityDivision/a7934fdd-dcde-4492-a406-7fad6ac00e17/_build/results?buildId=1736707)
+  started with reason `schedule`, without a manual queue, and passed.
+- [GitHub regression dispatch](https://github.com/hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2/actions/runs/47930184906)
+  passed on the fork branch. The mutating retry job was intentionally skipped
+  for that manual regression dispatch.
+
+No closed PR was resumed and no initial-upgrade or acknowledgment comment was
+posted. The three-cycle limits are regression-tested, not a claim that three
+live agent repairs occurred. The default-branch harness/retry-handler installation
+and a newly authorized maintenance task remain separate activation/E2E steps.
