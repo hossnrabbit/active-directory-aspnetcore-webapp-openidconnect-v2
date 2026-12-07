@@ -30,6 +30,22 @@ marker. Do not automatically retry with a new build, bypass cancellation, or
 interpret a completed acknowledgment as a successful maintenance repair.
 This pilot does not implement unattended monitoring or the full repair budget.
 
+### Verified trigger
+
+[Azure run 1736634](https://dev.azure.com/IdentityDivision/a7934fdd-dcde-4492-a406-7fad6ac00e17/_build/results?buildId=1736634)
+succeeded using the built-in tasks. The OAuth connection posted
+[the verification comment](https://github.com/hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2/pull/8#issuecomment-7496330517)
+as `hossnrabbit` on December 7, 2026. Copilot started a new session
+`32d43eb2-ef4b-4f29-b01e-3375d4556155` on the existing PR task, acknowledged
+`OAUTH_COMMENT_TRIGGER_VERIFIED`, and completed without changing PR8's head or files.
+The session was new even though the task ID was reused.
+
+This verifies the OAuth comment-to-agent trigger, not a successful sample repair
+or authenticated agent-task reads through the service connection. Session
+observation used the maintainer's existing CLI login without exporting it.
+Only pipeline 3177 was newly authorized for the OAuth connection; all-pipelines
+access remained disabled.
+
 ## Optional custom-task authentication probe
 
 The Node task in this directory is a separate, read-only API probe. It is not
