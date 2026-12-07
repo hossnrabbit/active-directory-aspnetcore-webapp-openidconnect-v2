@@ -1,93 +1,70 @@
-# Azure maintenance connection pilots
+# Autonomous maintenance failure feedback
 
-The active pipeline uses Microsoft's built-in `PowerShell@2` and
-`GitHubComment@0` tasks to resume the actual sample-implementer update on fork
-PR8. No custom-task installation or organization-level task-administration
-permission is required for this path.
+Pipeline **3177**, `IdentitySamples-Maintenance-Repair-Fork`, loads
+[the static controller YAML](../azure-pipelines-maintenance-controller.yml) from
+`ci/maintenance-azure-oauth` in the `hossnrabbit` fork. Every fifteen minutes it
+checks open, opted-in `copilot/` PRs targeting master. It never reopens closed
+PRs, executes candidate code, creates a replacement PR, approves or merges.
 
-The proof is restricted to the `hossnrabbit` fork, the existing IDDP project,
-`refs/heads/ci/maintenance-azure-oauth` and PR8's recorded head. It does not check
-out or execute PR code. Its initial execution request authorizes the
-original-manifest package update and required sample builds/offline checks in
-the GitHub-hosted Copilot environment. It does not authorize SDK-source builds,
-local-machine builds, live sign-in or credential changes.
+The controller posts the same generic `@copilot` failure notification every time.
+Only generated PR/head/cycle metadata and sanitized validation evidence vary.
+[AGENTS.md](../../AGENTS.md#failure-handling-contract) and
+[sample-implementer](../../.github/agents/sample-implementer.agent.md) own diagnosis
+and same-PR repair. There are no PR-specific prompts or acknowledgment exercises.
 
-## Actual maintenance execution
+## One-time deployment
 
-1. Verify that PR8 has no active or cancelled Copilot task requiring human
-   intervention. The public-metadata preflight cannot authenticate agent-task
-   reads; this is a supervised pilot, not the full repair controller.
-2. Configure pipeline 3177 to use
-   [azure-pipelines-maintenance-controller.yml](../azure-pipelines-maintenance-controller.yml)
-   from the trusted test branch.
-3. Authorize the existing **MSAL and IdWeb Samples** GitHub OAuth service
-   connection for pipeline 3177 only. Do not enable all-pipelines access.
-4. Queue the exact reviewed test-branch commit once.
-5. Verify the `maintenance-execution:v1` comment's author and marker, then
-   independently verify a new Copilot session bound to PR8 after that comment.
-   A successful comment task alone does not establish that the update occurred.
-6. Require actual package changes and exact-head GitHub/Azure results. The
-   initial execution request is not one of the maximum three repair cycles and
-   must not reset existing repair markers or the CI attempt count.
+- Keep pipeline 3177 pointed at the reviewed fork controller branch. No upstream
+  publication or PR is required for this pilot.
+- Authorize **MSAL and IdWeb Samples**, the existing GitHub OAuth service
+  connection, for pipeline 3177 only. `GitHubComment@0` posts as `hossnrabbit`.
+  Do not enable all-pipelines access or add/copy credentials.
+- Create the project environment **IdentitySamples-Maintenance-Controller-Fork**,
+  authorize only pipeline 3177, and install its **Exclusive lock** check.
+  `lockBehavior: sequential` serializes scans and comment publication together.
+- The hosted job's `System.AccessToken` reads pipeline 3175 build/test evidence;
+  it never retrieves the GitHub connection's credential.
+- Install the harness and
+  [bounded CI retry workflow](../../.github/workflows/maintenance-review-loop.yml)
+  on master before using them in newly created maintenance tasks. GitHub only
+  fires `workflow_run` handlers from the default branch. Branch publication or a
+  manual regression run does not activate that handler.
 
-The preflight fails if PR8's head changes or this build already posted its
-execution marker. Do not automatically repeat initial execution with a new
-build, bypass cancellation, or interpret an acknowledgment as a package update.
-This pilot does not implement unattended monitoring or the full repair budget.
+## Bounds and failures
 
-### Earlier read-only trigger verification
+GitHub Maintenance validation and .NET failures receive at most **three total CI
+attempts**, using persisted `run_attempt`. The default-branch retry handler checks
+the current PR/head and retries failed jobs only; it never consumes credentials
+or artifacts from candidate code. It uses `GITHUB_TOKEN` only for Actions access.
 
-[Azure run 1736634](https://dev.azure.com/IdentityDivision/a7934fdd-dcde-4492-a406-7fad6ac00e17/_build/results?buildId=1736634)
-succeeded using the built-in tasks. The OAuth connection posted
-[the verification comment](https://github.com/hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2/pull/8#issuecomment-7496330517)
-as `hossnrabbit` on December 7, 2026. Copilot started a new session
-`32d43eb2-ef4b-4f29-b01e-3375d4556155` on the existing PR task, acknowledged
-`OAUTH_COMMENT_TRIGGER_VERIFIED`, and completed without changing PR8's head or files.
-The session was new even though the task ID was reused.
+After those attempts, or a failed Azure sample build, the scanner checks current
+head/merge evidence, completed Copilot workflows and existing trusted comments.
+It posts at most **three repair requests across heads and sessions**. Durable
+markers prevent duplicate requests for the same failure. A new task does not
+reset the budget. It rechecks immediately before publication; the implementer
+also rejects stale-head notifications.
 
-This verifies the OAuth comment-to-agent trigger, not a successful sample repair
-or authenticated agent-task reads through the service connection. Session
-observation used the maintainer's existing CLI login without exporting it.
-Only pipeline 3177 was newly authorized for the OAuth connection; all-pipelines
-access remained disabled.
+Cancellation and execution approval stop automation. Missing agent starts,
+empty updates, unchanged repairs, inaccessible results and exhausted budgets
+surface as explicit blockers requiring harness/maintainer diagnosis. Public
+workflow metadata is used conservatively: this is not authenticated access to
+private agent-task cancellation state. If required metadata is missing, stop.
 
-## Optional custom-task authentication probe
-
-The Node task in this directory is a separate, read-only API probe. It is not
-used by the active pipeline. Unlike the built-in comment path, installing it
-requires an **All Pools administrator**.
-
-1. Run `npm ci --ignore-scripts` in this directory using Node.js 24.
-2. Package `task.json`, `index.cjs`, `package.json`, `package-lock.json` and
-   `node_modules` at the root of a task ZIP.
-3. Have an Azure DevOps **All Pools administrator** register the task using
-   `tfx build tasks upload --task-zip-path PATH_TO_ZIP`. Creating a project pipeline
-   does not itself grant permission to install organization-level build tasks.
-4. In a separately reviewed pipeline change, reference
-   `IdentitySamplesMaintenanceController@1` with a `githubConnection` input.
-   The installed task contains its reviewed executable code; editing repository
-   source does not update an already installed task package.
-
-The task uses the Azure Pipelines task library to obtain the GitHub OAuth
-authorization and the built-in job authorization in memory. Do not add a PAT,
-copy local CLI credentials or create refresh-token secrets.
+Azure evidence reuses the established protected collector and sanitization.
+Successful scanner execution is **not** a successful upgrade, native review
+approval or proof that all 50 sample cases passed.
 
 ## Verification
 
-The hosted task must verify a human GitHub identity, fork write access, read-only
-Copilot agent-task access, and Azure build/test-result reads for pipeline 3175.
-It prints safe pass/fail diagnostics, not tokens or protected response bodies.
-The recorded build is only an authentication probe, not evidence that a new
-candidate passed its tests.
-
-Run the focused offline regressions from the repository root:
-
 ```powershell
-node --test .github/scripts/maintenance-review-loop.test.cjs .github/scripts/maintenance-azure-controller.test.cjs
+node --test .github/scripts/*.test.cjs
 ```
 
-The optional probe must succeed before claiming authenticated agent-task reads
-and Azure job-token result reads. Extending either pilot to unattended repairs
-requires preserving the existing controller's exact-commit, cancellation,
-duplicate-dispatch and repair-budget checks. Do not point privileged execution
-at candidate scripts or artifacts.
+Queue pipeline 3177 at the reviewed branch commit and verify its hosted scan.
+With no eligible master PR it must post nothing. Do not reopen cancelled/closed
+PRs to demonstrate feedback. Actual three-cycle agent repair remains a separate
+end-to-end verification with a newly authorized maintenance task.
+
+The optional custom task in this directory is an **inactive authentication
+probe**, not a dependency of this design. It was not installed; organization-level
+All Pools administration is unnecessary for the built-in comment path.
