@@ -4,13 +4,59 @@ pr: none
 pool:
   vmImage: ubuntu-latest
 
+variables:
+  system.debug: 'false'
+
 jobs:
-  - job: VerifyMaintenanceAuthentication
-    displayName: Verify fork-only maintenance authentication
+  - job: VerifyOAuthCommentTrigger
+    displayName: Verify fork-only OAuth comment trigger
     timeoutInMinutes: 10
     steps:
       - checkout: none
-      - task: IdentitySamplesMaintenanceController@1
-        displayName: Read-only GitHub OAuth and Azure test-result proof
+      - task: PowerShell@2
+        displayName: Verify the exact test PR and prevent duplicate comments
         inputs:
-          githubConnection: 28163d53-7e84-4f78-a427-97f4a4a9d9c9
+          targetType: inline
+          pwsh: true
+          script: |
+            $ErrorActionPreference = 'Stop'
+            $repo = 'hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2'
+            $expectedHead = 'aa2287fdeeeeffa592ccb3087e95f0a0a9c4a9f7'
+            if ($env:BUILD_REPOSITORY_NAME -ne $repo -or
+                $env:BUILD_SOURCEBRANCH -ne 'refs/heads/ci/maintenance-azure-oauth') {
+              throw 'BLOCKED: this proof may run only from the trusted fork test branch.'
+            }
+            $headers = @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'identity-samples-oauth-comment-proof' }
+            try {
+              $pr = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/pulls/8" -Headers $headers -TimeoutSec 30
+              $comments = @(Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/issues/8/comments?per_page=100" -Headers $headers -TimeoutSec 30)
+            } catch {
+              throw 'BLOCKED: public PR metadata could not be verified; no comment posted.'
+            }
+            if ($pr.state -ne 'open' -or $pr.merged -or $pr.base.ref -ne 'master' -or
+                $pr.base.repo.full_name -ne $repo -or $pr.head.repo.full_name -ne $repo -or
+                $pr.head.ref -ne 'copilot/copilotupdate-idweb-sample-maintenance' -or
+                $pr.head.sha -ne $expectedHead -or
+                !$pr.body.Contains('<!-- maintenance-autonomy:v1 -->') -or
+                $pr.comments -ge 100) {
+              throw 'BLOCKED: the test PR changed or is not the approved opted-in fork PR.'
+            }
+            $marker = "<!-- maintenance-oauth-comment-proof:v1 build=$env:BUILD_BUILDID "
+            if ($comments | Where-Object { $_.body -and $_.body.Contains($marker) }) {
+              throw 'BLOCKED: this build already posted its verification request; do not duplicate it.'
+            }
+            Write-Host 'PASS: exact PR8 head verified; no prior comment from this build.'
+      - task: GitHubComment@0
+        displayName: Request one read-only Copilot follow-up using existing OAuth
+        inputs:
+          gitHubConnection: 28163d53-7e84-4f78-a427-97f4a4a9d9c9
+          repositoryName: hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2
+          id: '8'
+          comment: |
+            <!-- maintenance-oauth-comment-proof:v1 build=$(Build.BuildId) head=aa2287fdeeeeffa592ccb3087e95f0a0a9c4a9f7 -->
+            @copilot This is a maintainer-authorized, READ-ONLY verification that an Azure Pipelines GitHub OAuth comment can start a follow-up session on this same PR.
+
+            Expected PR head: aa2287fdeeeeffa592ccb3087e95f0a0a9c4a9f7. Stop if it changed.
+            In your session's final response, include OAUTH_COMMENT_TRIGGER_VERIFIED and briefly confirm that this request was received. If repository instructions prevent this verification, report BLOCKED and stop.
+
+            This is NOT a dependency upgrade or repair authorization. Do not edit or push files, change the PR title/body, post additional comments, create another PR, manually run setup/builds/tests, invoke upgrade planning, or change credentials, permissions, policies or resources. Do not resume the earlier blocked maintenance update. No code change is requested.
