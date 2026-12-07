@@ -5,6 +5,7 @@
   "description": "Fork-only, read-only verification of the existing GitHub OAuth connection and Azure job authentication.",
   "helpMarkDown": "Uses approved Azure service connections at runtime. Never executes pull-request code or publishes credentials.",
   "category": "Utility",
+  "visibility": ["Build"],
   "author": "Identity samples maintainers",
   "version": { "Major": 1, "Minor": 0, "Patch": 0 },
   "instanceNameFormat": "Verify fork maintenance authentication",
@@ -13,7 +14,7 @@
   "inputs": [
     {
       "name": "githubConnection",
-      "type": "connectedService:GitHub",
+      "type": "connectedService:github:OAuth",
       "label": "Existing GitHub OAuth connection",
       "required": true,
       "helpMarkDown": "Authorize this specific pipeline; do not grant all-pipelines access."
