@@ -151,6 +151,27 @@ try {
     $producer.event = 'dynamic'
     $producer.actor.login = 'Copilot'
     Test-MaintenanceEvidenceProducer -Run $producer -Anchor $anchorCommit -BaselineCommit $catalogCommit -BaseRef trusted-master -RepositoryRoot $scratch
+    $legacyBranch = 'copilot/legacy-update'
+    $legacyCache = [pscustomobject]@{
+        ref = "refs/heads/$legacyBranch"
+        created_at = [DateTimeOffset]::FromUnixTimeSeconds([long]$baselineTime + 90).ToString('o')
+    }
+    $legacyRun = [pscustomobject]@{
+        repository = $producer.repository; head_repository = $producer.head_repository
+        actor = $producer.actor; path = $producer.path; event = $producer.event; head_sha = $producer.head_sha
+        head_branch = $legacyBranch
+        created_at = [DateTimeOffset]::FromUnixTimeSeconds([long]$baselineTime - 1).ToString('o')
+        updated_at = [DateTimeOffset]::FromUnixTimeSeconds([long]$baselineTime + 120).ToString('o')
+        pull_requests = @([pscustomobject]@{ number = 3 })
+    }
+    Get-MaintenanceLegacyEvidenceProducer -Cache $legacyCache -Runs @($legacyRun) -PullRequestNumber 3 -Branch $legacyBranch -Anchor $anchorCommit -BaselineCommit $catalogCommit -BaseRef trusted-master -RepositoryRoot $scratch | Out-Null
+    Assert-Throws { Get-MaintenanceLegacyEvidenceProducer -Cache $legacyCache -Runs @($legacyRun) -PullRequestNumber 4 -Branch $legacyBranch -Anchor $anchorCommit -BaselineCommit $catalogCommit -BaseRef trusted-master -RepositoryRoot $scratch } '*no uniquely identified producer*'
+    Assert-Throws { Get-MaintenanceLegacyEvidenceProducer -Cache $legacyCache -Runs @($legacyRun, $legacyRun) -PullRequestNumber 3 -Branch $legacyBranch -Anchor $anchorCommit -BaselineCommit $catalogCommit -BaseRef trusted-master -RepositoryRoot $scratch } '*no uniquely identified producer*'
+    $tree = & git -C $scratch rev-parse "${catalogCommit}^{tree}"
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot read reused-branch baseline fixture.' }
+    $reusedAnchor = 'Independent update from the same original master' | & git -C $scratch -c user.name=HarnessTest -c user.email=harness@example.invalid -c commit.gpgsign=false commit-tree $tree -p $catalogCommit
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot create reused-branch update fixture.' }
+    Assert-Throws { Get-MaintenanceLegacyEvidenceProducer -Cache $legacyCache -Runs @($legacyRun) -PullRequestNumber 3 -Branch $legacyBranch -Anchor $reusedAnchor -BaselineCommit $catalogCommit -BaseRef trusted-master -RepositoryRoot $scratch } '*another original update*'
     Copy-Item -LiteralPath (Join-Path $root $catalog.projects[1]) -Destination $otherProject
     $futureKey = Get-MaintenanceEvidenceKey -Branch 'copilot/manual-update' -BaselineCommit $futureCommit -RepositoryRoot $scratch
     Assert-True ($futureKey -cne $originalKey) 'A future baseline on a reused branch must not restore previous upgrade evidence.'

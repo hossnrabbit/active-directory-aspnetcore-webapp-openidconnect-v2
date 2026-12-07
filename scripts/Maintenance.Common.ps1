@@ -112,6 +112,35 @@ function Test-MaintenanceEvidenceProducer {
     }
 }
 
+function Get-MaintenanceLegacyEvidenceProducer {
+    param(
+        [Parameter(Mandatory)] $Cache,
+        [Parameter(Mandatory)][array] $Runs,
+        [Parameter(Mandatory)][int] $PullRequestNumber,
+        [Parameter(Mandatory)][string] $Branch,
+        [Parameter(Mandatory)][string] $Anchor,
+        [Parameter(Mandatory)][string] $BaselineCommit,
+        [string] $BaseRef = 'origin/master',
+        [string] $RepositoryRoot = (Split-Path $PSScriptRoot -Parent)
+    )
+
+    $created = [DateTimeOffset]::Parse($Cache.created_at)
+    if ($Cache.ref -cne "refs/heads/$Branch" -and $Cache.ref -cne "refs/pull/$PullRequestNumber/merge") {
+        throw 'SETUP_BLOCKED: legacy cache belongs to another branch or PR.'
+    }
+    $producers = @($Runs | Where-Object {
+        $_.head_branch -ceq $Branch -and
+        $_.path -cin @('.github/workflows/copilot-setup-steps.yml', 'dynamic/copilot-swe-agent/copilot', 'dynamic/agents/copilot-pull-request-reviewer') -and
+        [DateTimeOffset]::Parse($_.created_at) -le $created -and [DateTimeOffset]::Parse($_.updated_at) -ge $created -and
+        @($_.pull_requests | Where-Object number -eq $PullRequestNumber).Count -eq 1
+    })
+    if ($producers.Count -ne 1) {
+        throw 'SETUP_BLOCKED: legacy cache has no uniquely identified producer tied to this PR; do not promote ambiguous evidence.'
+    }
+    Test-MaintenanceEvidenceProducer -Run $producers[0] -Anchor $Anchor -BaselineCommit $BaselineCommit -BaseRef $BaseRef -RepositoryRoot $RepositoryRoot
+    $producers[0]
+}
+
 function Test-MaintenanceOriginalBaseline {
     param(
         [Parameter(Mandatory)][string] $CoordinatedManifest,

@@ -101,6 +101,36 @@ jobs:
         with:
           path: .maintenance-evidence
           key: ${{ steps.evidence-key.outputs.legacy-key }}
+      - name: Authenticate legacy cache producer before migration
+        if: steps.legacy-evidence.outputs.cache-hit == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTEXT_BRANCH: ${{ github.head_ref || github.ref_name }}
+          LEGACY_KEY: ${{ steps.evidence-key.outputs.legacy-key }}
+          EVIDENCE_ANCHOR: ${{ steps.evidence-key.outputs.anchor }}
+          BASELINE_COMMIT: ${{ steps.evidence-key.outputs.baseline }}
+        run: |
+          . (Join-Path $env:RUNNER_TEMP 'maintenance-common.ps1')
+          $response = gh api "repos/${{ github.repository }}/actions/caches?key=$($env:LEGACY_KEY)&per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: cannot inspect legacy cache provenance.' }
+          $metadata = $response | ConvertFrom-Json
+          $caches = @($metadata.actions_caches | Where-Object key -CEQ $env:LEGACY_KEY)
+          if ($metadata.total_count -gt 100 -or $caches.Count -ne 1) { throw 'SETUP_BLOCKED: legacy cache identity is ambiguous.' }
+          $headFilter = [Uri]::EscapeDataString("hossnrabbit:$($env:CONTEXT_BRANCH)")
+          $response = gh api "repos/${{ github.repository }}/pulls?state=open&base=master&head=$headFilter&per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: cannot identify the legacy cache candidate PR.' }
+          $pulls = @($response | ConvertFrom-Json)
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $pulls.Count -ne 1 -or $pulls[0].head.sha -cne $head -or
+              $pulls[0].head.repo.full_name -cne '${{ github.repository }}') { throw 'SETUP_BLOCKED: legacy cache candidate PR is ambiguous or stale.' }
+          $branchFilter = [Uri]::EscapeDataString($env:CONTEXT_BRANCH)
+          $response = gh api "repos/${{ github.repository }}/actions/runs?branch=$branchFilter&per_page=100"
+          if ($LASTEXITCODE -ne 0) { throw 'SETUP_BLOCKED: cannot inspect legacy cache producers.' }
+          $runs = $response | ConvertFrom-Json
+          if ($runs.total_count -gt 100) { throw 'SETUP_BLOCKED: legacy producer lookup is truncated.' }
+          $producer = Get-MaintenanceLegacyEvidenceProducer -Cache $caches[0] -Runs $runs.workflow_runs -PullRequestNumber $pulls[0].number -Branch $env:CONTEXT_BRANCH -Anchor $env:EVIDENCE_ANCHOR -BaselineCommit $env:BASELINE_COMMIT -RepositoryRoot $PWD
+          Write-Host "Validated legacy producer run $($producer.id) for PR $($pulls[0].number)."
       - name: Prepare original latest stable IdWeb family evidence
         id: source-evidence
         shell: pwsh

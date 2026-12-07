@@ -44,7 +44,9 @@ Missing or expired evidence after package edits blocks setup rather
 than regenerating evidence at the upgraded version. Immutability checks are not a
 security sandbox against an agent with workspace write access; review the diff.
 Already-open upgrades may migrate their branch-hashed v1 cache only after checking
-its original references/version against the immutable parent, verifying that its
+its original references/version against the immutable parent, authenticating a
+uniquely identified producer linked to the current PR and original update anchor,
+verifying that its
 discovery is not earlier than the immutable original parent commit, and validating original
 package/source provenance. Setup temporarily restores original project metadata
 for provenance validation and restores candidate bytes in `finally`; it never
@@ -54,6 +56,8 @@ Maintenance branches use installed default-branch setup helpers with the candida
 repository root explicitly supplied. This lets older open PRs migrate without
 editing their harness files. Maintainer-authored harness PRs validate their new
 helper implementation before installation.
+Cache creation must fall within that authorized producer's run window; reused-branch
+caches, missing producer links and overlapping/ambiguous producers block migration.
 
 The implementer must invoke the read-only sample-planner before editing. The
 planner maps each selected sample's calls to both exact IdWeb revisions and
@@ -293,7 +297,10 @@ passed to the sample process. Test output contains no browser traces, screenshot
 page HTML, raw application logs or Playwright exception details. Authentication
 failures report only a fixed classification or an AADSTS error code, not the
 surrounding page text or credentials. TRX publication
-disables attachments, and the runner requires exactly ten executed, passing live
+disables attachments. Readiness probes keep a two-second per-request budget;
+functional HTTP probes use thirty seconds, matching the browser action budget,
+so first-use OIDC discovery is not accidentally treated as a readiness poll.
+The runner requires exactly ten executed, passing live
 cases. Missing configuration, a stale two-test pilot result, zero discovered tests,
 skipped tests or failed sign-in cannot produce a live success. Graph contacts,
 sign-out, SQL persistence, cross-tenant onboarding, group overage, `DirectoryViewers`

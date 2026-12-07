@@ -86,17 +86,21 @@ public class SampleSignInTests
         try
         {
             stage = "waiting for sample readiness";
-            using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+            using var readinessHttp = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
             {
                 Timeout = TimeSpan.FromSeconds(2)
             };
+            using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+            {
+                Timeout = TimeSpan.FromSeconds(30)
+            };
             if (api is not null)
             {
-                await WaitForReadyAsync(api, http, ApiUrl + "/api/TodoList", HttpStatusCode.Unauthorized);
+                await WaitForReadyAsync(api, readinessHttp, ApiUrl + "/api/TodoList", HttpStatusCode.Unauthorized);
                 using var rejected = await http.GetAsync(ApiUrl + "/api/TodoList");
                 Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
             }
-            await WaitForReadyAsync(sample, http, SampleUrl +
+            await WaitForReadyAsync(sample, readinessHttp, SampleUrl +
                 (scenario == "bff" ? "/api/auth/account" : "/Home/Error"), HttpStatusCode.OK);
             var entry = scenario switch
             {
@@ -105,6 +109,7 @@ public class SampleSignInTests
                 "todo-anyorg" => "/TodoList",
                 _ => "/"
             };
+            stage = "requesting the anonymous authentication challenge";
             using var anonymous = await http.GetAsync(SampleUrl + entry);
             Assert.Equal(HttpStatusCode.Redirect, anonymous.StatusCode);
             Assert.True(IsTrustedLoginOrigin(anonymous.Headers.Location?.AbsoluteUri ?? ""),
@@ -258,7 +263,8 @@ public class SampleSignInTests
         catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
         {
             // Playwright action logs may include filled credentials; never attach the original exception.
-            throw new XunitException($"Browser failure while {stage}. Browser logs, pages, screenshots and traces are withheld to protect credentials and tokens.");
+            var classification = ex is TimeoutException ? "TimeoutException" : "PlaywrightException";
+            throw new XunitException($"Browser failure ({classification}) while {stage}. Browser logs, pages, screenshots and traces are withheld to protect credentials and tokens.");
         }
     }
 
