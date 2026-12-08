@@ -6,6 +6,40 @@ same-repository pull requests targeting master. It is independent of sample
 cleanup. Installing it does not change sample dependencies, credentials,
 registration scripts, review policies or merge requirements.
 
+## Manual Updater Fork Test
+
+This fork-only installation tests upstream PR #841 without modifying upstream.
+After merging this PR into fork master, Actions > IdWeb maintenance updater >
+Run workflow starts the updater. No schedule is enabled. Its repository guard
+allows only hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2 master.
+
+The candidate job uses read-only GitHub access and Copilot Requests permission;
+the separate publisher uses the fork's GITHUB_TOKEN to push and create a PR in
+the fork. In personally owned repositories, Copilot CLI token usage is billed to
+the owner's Copilot seat. No PAT or copied user login is needed. Actions policy
+must allow PR creation. Original source manifests retain the upstream destination
+as provenance; no publication is authorized in upstream by this fork test.
+
+All six existing IdWeb package families are compared with latest stable NuGet.
+No updates means no agent or PR. Any open master-targeting PR editing an affected
+project file skips the update, even if its title differs. This is deliberately
+conservative and is checked again before publication. In particular, existing
+maintenance PR #9 can exercise the duplicate guard; it must no longer overlap
+before the full AI-to-publication path can run. Do not bypass this guard for tests.
+
+The existing evidence fetcher prepares pristine original evidence before the
+implementer/planner runs. Missing evidence/planning, out-of-scope changes or failed
+offline checks/builds stops without creating a PR. Only edits to existing .csproj,
+.cs and .md files inside outdated sample project directories are accepted.
+Master changing during validation blocks publication. Own workflow runs are
+serialized; external publishers can still race the final duplicate check.
+
+The publisher opens a PR with the validated changes already present, then
+explicitly dispatches .NET and Maintenance validation for that exact head because
+GITHUB_TOKEN does not start normal GitHub Actions PR workflows. There are no
+repair cycles, retries, autonomy marker or merges. Azure E2E is separate and is
+not claimed as executed by this workflow.
+
 ## Harness And Repair Loop
 
 Workflows run the checks; the trusted controller watches their results and asks
