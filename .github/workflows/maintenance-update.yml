@@ -84,7 +84,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           copilot --agent=sample-implementer --no-ask-user \
-            --allow-tool=read --allow-tool=search --allow-tool=edit --allow-tool=agent --allow-tool=task \
+            --allow-tool=read --allow-tool=search --allow-tool=write --allow-tool=agent --allow-tool=task \
             --allow-tool='shell(git diff:*)' --allow-tool='shell(git status:*)' \
             --allow-tool='shell(git show:*)' --allow-tool='shell(pwsh:*)' \
             --allow-tool='shell(dotnet build:*)' --allow-tool='shell(node --test:*)' \
