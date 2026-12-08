@@ -29,6 +29,20 @@ build scripts or tests; inspect their source as evidence only.
 
 ## Required Evidence And Roles
 
+The maintenance-update.yml workflow is an explicitly authorized fork-only test
+entry point on hossnrabbit/active-directory-aspnetcore-webapp-openidconnect-v2
+master. The ORIGINAL manifest still identifies the upstream sample destination;
+it is provenance, not permission to publish to upstream during this test.
+In workflow-candidate mode the implementer owns local edits and checks only,
+with read-only GitHub access. It is already the active implementer: do not
+delegate to another implementer. Invoke only the read-only sample-planner,
+which returns to this same implementer instead of routing into implementation.
+Do not commit, push, create PRs, request reviews, start cloud tasks or enter
+the review/repair loop below. Stop on any failed check. The trusted workflow
+independently validates and publishes to this fork only, then observes CI without
+repairs or retries. These steps replace the implementer's publication/review
+duties below, not its evidence/planner duties.
+
 Before edits, read ORIGINAL MAINTENANCE_COORDINATED_MANIFEST and every selected
 package's ORIGINAL setup-prepared manifest. Require recorded latest stable
 versions, each project's original exact baseline, official NuGet SHA256 and its
