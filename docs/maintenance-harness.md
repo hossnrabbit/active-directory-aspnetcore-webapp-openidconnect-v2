@@ -28,7 +28,9 @@ maintenance PR #9 can exercise the duplicate guard; it must no longer overlap
 before the full AI-to-publication path can run. Do not bypass this guard for tests.
 
 The existing evidence fetcher prepares pristine original evidence before the
-implementer/planner runs. Missing evidence/planning, out-of-scope changes or failed
+implementer/planner runs. The updater keeps those SDK source trees in RUNNER_TEMP,
+outside the sample checkout, so the sample solution glob cannot build SDK evidence.
+Missing evidence/planning, out-of-scope changes or failed
 offline checks/builds stops without creating a PR. Only edits to existing .csproj,
 .cs and .md files inside outdated sample project directories are accepted.
 Master changing during validation blocks publication. Own workflow runs are
