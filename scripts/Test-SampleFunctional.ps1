@@ -37,4 +37,4 @@ foreach ($case in $cases) {
         $counters.GetAttribute('failed') -cne '0') { $failed += $case.Name }
 }
 if ($failed.Count) { throw "Functional sample checks failed or returned incomplete results: $($failed -join ', ')." }
-Write-Host 'PASS: 30 mocked functional tests across nine additional sample projects. This is not live Entra, SQL, external-IdP, ARM/Storage, SPA-browser or OBO validation.'
+Write-Host 'PASS: 30 mocked functional tests across nine sample projects. This is not live Entra, SQL, external-IdP, ARM/Storage, SPA-browser or OBO validation.'
