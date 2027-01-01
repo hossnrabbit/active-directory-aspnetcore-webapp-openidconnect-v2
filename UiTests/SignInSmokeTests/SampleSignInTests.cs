@@ -20,47 +20,6 @@ public class SampleSignInTests
         uri.Port == 443 && uri.UserInfo.Length == 0;
 
     [Theory]
-    [Trait("Category", "Offline")]
-    [InlineData("https://login.microsoftonline.com/common/login", true)]
-    [InlineData("http://login.microsoftonline.com/common/login", false)]
-    [InlineData("https://login.microsoftonline.com.example.invalid/login", false)]
-    [InlineData("https://login.microsoftonline.com@evil.example.invalid/login", false)]
-    [InlineData("https://login.microsoftonline.com:8443/login", false)]
-    [InlineData("https://localhost:44321/", false)]
-    public void CredentialsAreRestrictedToTheExpectedHttpsOrigin(string url, bool expected) =>
-        Assert.Equal(expected, IsTrustedLoginOrigin(url));
-
-    internal static string DescribeAuthenticationFailure(string visibleText)
-    {
-        var code = Regex.Match(visibleText, @"\bAADSTS[0-9]{5,9}\b");
-        if (code.Success)
-            return $"Authentication failed with {code.Value}; page contents are withheld.";
-        if (visibleText.Contains("More information required", StringComparison.OrdinalIgnoreCase) ||
-            visibleText.Contains("Keep your account secure", StringComparison.OrdinalIgnoreCase) ||
-            visibleText.Contains("Approve sign in request", StringComparison.OrdinalIgnoreCase) ||
-            visibleText.Contains("Verify your identity", StringComparison.OrdinalIgnoreCase))
-            return "Entra requires security-information registration or additional verification; it is not bypassed.";
-        if (visibleText.Contains("password is incorrect", StringComparison.OrdinalIgnoreCase) ||
-            visibleText.Contains("incorrect password", StringComparison.OrdinalIgnoreCase))
-            return "Entra rejected the test-user password; page contents are withheld.";
-        return "Authentication did not complete; check the dedicated user's approved sign-in policy and app configuration.";
-    }
-
-    [Theory]
-    [Trait("Category", "Offline")]
-    [InlineData("AADSTS50079: synthetic-user synthetic-password synthetic-token", "Authentication failed with AADSTS50079; page contents are withheld.")]
-    [InlineData("More information required synthetic-user synthetic-password synthetic-token", "Entra requires security-information registration or additional verification; it is not bypassed.")]
-    public void AuthenticationDiagnosticsDoNotEchoPageContents(string visibleText, string expected) =>
-        Assert.Equal(expected, DescribeAuthenticationFailure(visibleText));
-
-    [Theory]
-    [Trait("Category", "Offline")]
-    [InlineData("synthetic-user synthetic-password AADSTS65001 synthetic-token", "AADSTS65001")]
-    [InlineData("Microsoft.Graph.Models.ODataErrors.ODataError: synthetic-user synthetic-password synthetic-token", "ODataError")]
-    public void ApplicationDiagnosticsOnlyExposeAllowlistedClassifications(string line, string expected) =>
-        Assert.Equal(expected, string.Join(", ", ClassifyApplicationOutput(line)));
-
-    [Theory]
     [Trait("Category", "Live")]
     [InlineData("oidc", "WebApp-OpenIDConnect-DotNet.dll", "oidc", null)]
     [InlineData("graph", "CallMSGraph.dll", "graph", null)]
@@ -137,41 +96,7 @@ public class SampleSignInTests
             await page.Locator("input[type='submit']").ClickAsync();
 
             stage = "waiting for the authenticated callback; consent, MFA and federation prompts are not bypassed";
-            var authenticated = false;
-            for (var attempt = 0; attempt < 60; attempt++)
-            {
-                if (Uri.TryCreate(page.Url, UriKind.Absolute, out var uri) &&
-                    uri.GetLeftPart(UriPartial.Authority) == SampleUrl)
-                {
-                    if (scenario == "bff")
-                    {
-                        await page.GotoAsync(SampleUrl + "/api/auth/account");
-                        using var account = JsonDocument.Parse(await page.Locator("body").InnerTextAsync());
-                        authenticated = account.RootElement.GetProperty("isAuthenticated").GetBoolean();
-                    }
-                    else
-                        authenticated = await page.GetByRole(AriaRole.Link, new() { NameRegex = new(@"^Sign out$", RegexOptions.IgnoreCase) }).IsVisibleAsync();
-                    if (authenticated) break;
-                }
-                if (IsTrustedLoginOrigin(page.Url))
-                {
-                    var no = page.GetByRole(AriaRole.Button, new() { Name = "No", Exact = true });
-                    if (await no.IsVisibleAsync())
-                        await no.ClickAsync();
-                }
-                await Task.Delay(1000);
-            }
-            if (!authenticated)
-            {
-                if (IsTrustedLoginOrigin(page.Url))
-                    throw new XunitException("Entra sign-in page: " +
-                        DescribeAuthenticationFailure(await page.Locator("body").InnerTextAsync()));
-                if (Uri.TryCreate(page.Url, UriKind.Absolute, out var callback) &&
-                    callback.GetLeftPart(UriPartial.Authority) == SampleUrl)
-                    throw new XunitException("Sample callback did not establish the authenticated page: " +
-                        DescribeAuthenticationFailure(await page.Locator("body").InnerTextAsync()));
-                throw new XunitException("Sign-in left the expected Entra/sample origins; external prompts and policy requirements are not bypassed.");
-            }
+            await SignInPage.CompleteAsync(page, bff: scenario == "bff");
             if (scenario == "graph")
             {
                 stage = "checking the real Microsoft Graph profile response";

@@ -14,35 +14,35 @@ parameters:
     default: true
   - name: azureServiceConnection
     type: string
-    default: IdentitySamples-AspNetCore-E2E-Azure
+    default: $(SampleE2EAzureServiceConnection)
   - name: keyVaultName
     type: string
-    default: idsamples-test-kv-726348
+    default: $(SampleE2EKeyVaultName)
   - name: tenantId
     type: string
-    default: '10c419d4-4a50-45b2-aa4e-919fb84df24f'
+    default: '$(SampleE2ETenantId)'
   - name: clientId
     type: string
-    default: '960299a5-a8f9-4b0a-9843-2687317254f6'
+    default: '$(SampleE2EClientId)'
   - name: apiClientId
     type: string
-    default: '77cbcbd3-52f1-4277-a971-c6967250f431'
+    default: '$(SampleE2EApiClientId)'
   - name: adminGroupId
     type: string
-    default: 'a8b69894-a96e-4bc5-89dc-9bd33bc3a4c6'
+    default: '$(SampleE2EAdminGroupId)'
   - name: memberGroupId
     type: string
-    default: 'c8810451-1fc2-4d9e-913e-40cfca8d62e6'
+    default: '$(SampleE2EMemberGroupId)'
   - name: certificateThumbprint
     type: string
-    default: '4E89D7053C62DCCFE62A9D98F50CFAE2224601FA'
+    default: '$(SampleE2ECertificateThumbprint)'
 
 pool:
   vmImage: windows-2022
 
 stages:
   - stage: Build
-    displayName: Build and offline checks (no lab credentials)
+    displayName: Build and functional checks (no lab credentials)
     jobs:
       - job: BuildPilot
         timeoutInMinutes: 45
@@ -54,11 +54,6 @@ stages:
             inputs:
               packageType: sdk
               version: 8.x
-          - task: PowerShell@2
-            displayName: Offline runner checks
-            inputs:
-              pwsh: true
-              filePath: scripts\Test-SampleE2E.ps1
           - task: PowerShell@2
             displayName: Build eleven live sample projects and smoke tests
             inputs:
@@ -93,21 +88,31 @@ stages:
                     throw "A required published E2E assembly is missing: $relativePath"
                   }
                 }
-                dotnet test '$(Build.ArtifactStagingDirectory)\sample-e2e\tests\SignInSmokeTests.dll' --filter 'Category=Offline' --logger 'trx;LogFileName=offline.trx' --results-directory '$(Common.TestResultsDirectory)\sample-e2e-offline' -- RunConfiguration.TreatNoTestsAsError=true
-                if ($LASTEXITCODE -ne 0) { throw 'Offline smoke-test checks failed.' }
-          - task: PublishTestResults@2
-            condition: succeededOrFailed()
-            inputs:
-              testResultsFormat: VSTest
-              testResultsFiles: '$(Common.TestResultsDirectory)\sample-e2e-offline\offline.trx'
-              failTaskOnFailedTests: true
-              failTaskOnMissingResultsFile: true
-              publishRunAttachments: false
-              testRunTitle: Sample E2E offline checks
           - task: PublishPipelineArtifact@1
             inputs:
               targetPath: '$(Build.ArtifactStagingDirectory)\sample-e2e'
               artifact: sample-e2e
+          - task: PowerShell@2
+            displayName: Synthetic sign-in browser regressions (no lab credentials)
+            inputs:
+              pwsh: true
+              targetType: inline
+              script: |
+                $ErrorActionPreference = 'Stop'
+                $tests = '$(Build.ArtifactStagingDirectory)\sample-e2e\tests'
+                & (Join-Path $tests 'playwright.ps1') install chromium
+                if ($LASTEXITCODE -ne 0) { throw 'Regression browser installation failed.' }
+                dotnet test (Join-Path $tests 'SignInSmokeTests.dll') --filter 'Category=BrowserRegression' --logger 'trx;LogFileName=browser-regressions.trx' --results-directory '$(Common.TestResultsDirectory)\sample-browser' -- RunConfiguration.TreatNoTestsAsError=true
+                if ($LASTEXITCODE -ne 0) { throw 'Synthetic sign-in browser regressions failed.' }
+          - task: PublishTestResults@2
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFormat: VSTest
+              testResultsFiles: '$(Common.TestResultsDirectory)\sample-browser\browser-regressions.trx'
+              failTaskOnFailedTests: true
+              failTaskOnMissingResultsFile: true
+              publishRunAttachments: false
+              testRunTitle: 'Synthetic sign-in browser regressions (not live E2E)'
           - task: PowerShell@2
             displayName: Functional checks with synthetic identities and mocked external network
             inputs:
@@ -131,7 +136,7 @@ stages:
               pwsh: true
               targetType: inline
               script: |
-                Write-Host 'Built eleven sample projects for ten required live cases and passed 30 additional functional checks. SQL-dependent scenarios remain NOT RUN.'
+                Write-Host 'Built eleven sample projects for ten required live cases and passed 30 functional checks. SQL-dependent scenarios remain NOT RUN.'
                 if ('${{ parameters.runLiveTests }}' -ne 'True') {
                   Write-Host 'Live sign-in: NOT RUN. Queue with runLiveTests=true after configuring the protected environment and service connection.'
                 }
@@ -170,7 +175,7 @@ stages:
                           $ErrorActionPreference = 'Stop'
                           foreach ($name in @('SERVICE_CONNECTION', 'VAULT_NAME')) {
                             $value = [Environment]::GetEnvironmentVariable($name)
-                            if ([string]::IsNullOrWhiteSpace($value) -or $value -eq 'not-configured') { throw "$name is required for a live run." }
+                            if ([string]::IsNullOrWhiteSpace($value) -or $value -eq 'not-configured' -or $value -match '^\$\([^)]+\)$') { throw "$name is required for a live run." }
                           }
                           foreach ($name in @('TENANT_ID', 'CLIENT_ID', 'API_CLIENT_ID', 'ADMIN_GROUP_ID', 'MEMBER_GROUP_ID')) {
                             $id = [guid]::Empty

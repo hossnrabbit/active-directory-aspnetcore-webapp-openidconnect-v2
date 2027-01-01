@@ -32,8 +32,12 @@ namespace ToDoListService
                 .EnableTokenAcquisitionToCallDownstreamApi()
                 .AddMicrosoftGraph(options =>
                 {
-                    Configuration.GetSection("DownstreamApi").Bind(options);
-                    options.Scopes = Configuration.GetValue<string>("DownstreamApi:Scopes")?.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    var downstreamApi = Configuration.GetSection("DownstreamApi");
+                    downstreamApi.Bind(options);
+                    if (downstreamApi["Scopes"] is string scopes)
+                    {
+                        options.Scopes = scopes.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    }
                 })
                 .AddInMemoryTokenCaches();
 

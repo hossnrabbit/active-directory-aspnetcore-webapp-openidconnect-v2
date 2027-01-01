@@ -31,6 +31,14 @@ public class ApiFunctionalTests(SampleApplication application) : IClassFixture<S
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
+    [Fact]
+    public async Task InvalidSignatureIsRejected()
+    {
+        using var client = Client(invalidSignature: true);
+        using var response = await client.GetAsync(Route);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
 #if FUNCTIONAL_API_ANYORG
     [Fact]
     public void GraphOboUsesConfiguredScopesInsteadOfDefaultProfileScope()
@@ -39,14 +47,6 @@ public class ApiFunctionalTests(SampleApplication application) : IClassFixture<S
         Assert.Equal(new[] { "User.Read.All" }, options.Scopes);
     }
 #endif
-
-    [Fact]
-    public async Task InvalidSignatureIsRejected()
-    {
-        using var client = Client(invalidSignature: true);
-        using var response = await client.GetAsync(Route);
-        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
-    }
 
     [Fact]
     public async Task IncorrectScopeIsRejected()
