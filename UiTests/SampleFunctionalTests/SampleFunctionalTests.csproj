@@ -15,6 +15,6 @@
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
     <ProjectReference Include="$(SampleProject)" Aliases="Sample" />
-    <AssemblyMetadata Include="SampleProject" Value="$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\$(SampleProject)'))" />
+    <AssemblyMetadata Include="SampleProject" Value="$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)/$(SampleProject)'))" />
   </ItemGroup>
 </Project>

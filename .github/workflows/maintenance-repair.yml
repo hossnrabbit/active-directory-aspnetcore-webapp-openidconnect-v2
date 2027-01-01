@@ -1,0 +1,78 @@
+name: Infer source changes
+
+on:
+  workflow_call:
+    inputs:
+      pass:
+        description: 1 tests the dependency-only change, 2 tests the first source proposal
+        type: string
+        required: true
+    outputs:
+      clean:
+        description: Whether the tested candidate built and passed without further source changes
+        value: ${{ jobs.probe.outputs.clean }}
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      clean: ${{ steps.probe.outputs.clean }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.x
+            9.x
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: '{candidate,edits-1}'
+          path: ${{ runner.temp }}/maintenance
+      - name: Build and test the candidate without AI access
+        id: probe
+        shell: pwsh
+        env:
+          PASS: ${{ inputs.pass }}
+        run: ./scripts/Invoke-MaintenanceUpdater.ps1 -Stage probe -Pass $env:PASS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: evidence-${{ inputs.pass }}
+          path: ${{ runner.temp }}/maintenance/evidence-${{ inputs.pass }}
+          if-no-files-found: error
+          retention-days: 7
+
+  agents:
+    needs: probe
+    if: needs.probe.outputs.clean == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      copilot-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: '{candidate,edits-1,evidence-${{ inputs.pass }}}'
+          path: ${{ runner.temp }}/maintenance
+      - name: Plan, then implement with a separate agent
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PASS: ${{ inputs.pass }}
+        run: ./scripts/Invoke-MaintenanceUpdater.ps1 -Stage infer -Pass $env:PASS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: edits-${{ inputs.pass }}
+          path: ${{ runner.temp }}/maintenance/edits-${{ inputs.pass }}
+          if-no-files-found: error
+          retention-days: 7

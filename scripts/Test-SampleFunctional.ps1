@@ -5,19 +5,21 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if ($env:TF_BUILD -ne 'True') { throw 'Sample builds and functional execution require an approved hosted Azure Pipelines agent.' }
+if ($env:TF_BUILD -ne 'True' -and !($env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted')) {
+    throw 'Sample builds and functional execution require an approved hosted Azure Pipelines or GitHub Actions agent.'
+}
 $root = Split-Path $PSScriptRoot -Parent
-$project = Join-Path $root 'UiTests\SampleFunctionalTests\SampleFunctionalTests.csproj'
+$project = Join-Path $root 'UiTests/SampleFunctionalTests/SampleFunctionalTests.csproj'
 $cases = @(
-    @{ Name = 'API_MYORG'; Project = '4-WebApp-your-API\4-1-MyOrg\TodoListService\TodoListService.csproj'; Count = 5 },
-    @{ Name = 'API_ANYORG'; Project = '4-WebApp-your-API\4-3-AnyOrg\TodoListService\ToDoListService.csproj'; Count = 6 },
-    @{ Name = 'CLIENT_MYORG'; Project = '4-WebApp-your-API\4-1-MyOrg\Client\TodoListClient.csproj'; Count = 2 },
-    @{ Name = 'CLIENT_ANYORG'; Project = '4-WebApp-your-API\4-3-AnyOrg\ToDoListClient\ToDoListClient.csproj'; Count = 2 },
-    @{ Name = 'ROLES'; Project = '5-WebApp-AuthZ\5-1-Roles\WebApp-OpenIDConnect-DotNet.csproj'; Count = 3 },
-    @{ Name = 'GROUPS'; Project = '5-WebApp-AuthZ\5-2-Groups\WebApp-OpenIDConnect-DotNet.csproj'; Count = 4 },
-    @{ Name = 'MULTI_API'; Project = '3-WebApp-multi-APIs\WebApp-OpenIDConnect-DotNet.csproj'; Count = 2 },
-    @{ Name = 'HYBRID'; Project = '2-WebApp-graph-user\2-5-HybridFlow\2-5-HybridFlow.csproj'; Count = 2 },
-    @{ Name = 'BFF'; Project = '2-WebApp-graph-user\2-6-BFF-Proxy\CallGraphBFF.csproj'; Count = 4 }
+    @{ Name = 'API_MYORG'; Project = '4-WebApp-your-API/4-1-MyOrg/TodoListService/TodoListService.csproj'; Count = 5 },
+    @{ Name = 'API_ANYORG'; Project = '4-WebApp-your-API/4-3-AnyOrg/TodoListService/ToDoListService.csproj'; Count = 6 },
+    @{ Name = 'CLIENT_MYORG'; Project = '4-WebApp-your-API/4-1-MyOrg/Client/TodoListClient.csproj'; Count = 2 },
+    @{ Name = 'CLIENT_ANYORG'; Project = '4-WebApp-your-API/4-3-AnyOrg/ToDoListClient/ToDoListClient.csproj'; Count = 2 },
+    @{ Name = 'ROLES'; Project = '5-WebApp-AuthZ/5-1-Roles/WebApp-OpenIDConnect-DotNet.csproj'; Count = 3 },
+    @{ Name = 'GROUPS'; Project = '5-WebApp-AuthZ/5-2-Groups/WebApp-OpenIDConnect-DotNet.csproj'; Count = 4 },
+    @{ Name = 'MULTI_API'; Project = '3-WebApp-multi-APIs/WebApp-OpenIDConnect-DotNet.csproj'; Count = 2 },
+    @{ Name = 'HYBRID'; Project = '2-WebApp-graph-user/2-5-HybridFlow/2-5-HybridFlow.csproj'; Count = 2 },
+    @{ Name = 'BFF'; Project = '2-WebApp-graph-user/2-6-BFF-Proxy/CallGraphBFF.csproj'; Count = 4 }
 )
 New-Item -ItemType Directory -Path $ResultsDirectory -Force | Out-Null
 $failed = @()

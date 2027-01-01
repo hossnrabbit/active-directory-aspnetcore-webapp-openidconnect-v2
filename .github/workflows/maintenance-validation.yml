@@ -42,3 +42,18 @@ jobs:
       - name: Build all thirteen retained IdWeb applications
         shell: pwsh
         run: ./scripts/Validate-Maintenance.ps1 -Build
+  functional-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.x
+            9.x
+      - name: Run mocked functional tests for nine samples
+        shell: pwsh
+        run: ./scripts/Test-SampleFunctional.ps1 -ResultsDirectory "$env:RUNNER_TEMP/functional"

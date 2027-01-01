@@ -9,7 +9,7 @@ registration scripts, review policies or merge requirements.
 ## Scope
 
 The catalog in scripts/maintenance-samples.json identifies thirteen eligible
-applications, four support UI-test projects and five excluded B2C/sovereign
+applications, six support test projects and five excluded B2C/sovereign
 projects. Excluded files may be absent. Unknown projects or missing retained
 projects fail validation rather than silently changing the scope.
 
@@ -52,70 +52,59 @@ integration checks need separately approved identities and test procedures.
 
 ## Operation
 
-### Manually dispatched updater
+### Scheduled updater
 
-The `IdWeb maintenance updater` workflow in
-`.github/workflows/maintenance-update.yml` is the entry point for new automated
-updates. After merge to master, use Actions > IdWeb maintenance updater > Run
-workflow. No schedule is enabled. It runs only in the upstream
-repository on master. No personal token or cloud-agent task is used.
+`.github/workflows/maintenance-update.yml` runs every Monday in the upstream
+repository and on demand from Actions > IdWeb maintenance updater > Run workflow.
+It runs only from `master`. The one authorized test fork can run it manually.
+It opens one pull request and never merges, approves or retries anything.
 
-An organization administrator must enable **Allow use of Copilot CLI billed to
-the organization**. The candidate job uses read-only repository access plus
-`copilot-requests: write`. Only the separate non-AI publication job receives a
-GitHub App installation token for branch pushes and PR creation; it does not
-depend on allowing `GITHUB_TOKEN` to create PRs. The CLI is installed from the current
-`@github/copilot` release to support organization-billed token authentication.
+| Job | What it does | AI | Write token |
+| --- | --- | --- | --- |
+| plan | Finds newer stable releases, verifies them, asks the planner for the dependency update, restores it and compares advisories | yes | no |
+| infer / probe | Builds and tests the dependency-only change, and collects failures and the public API difference | no | no |
+| infer / agents | Only after a failure: a planner diagnoses it, then a separate implementer proposes edits | yes | no |
+| repair | Tests that proposal and allows one more attempt | only after a failure | no |
+| validate | Rebuilds the candidate from scratch and runs every check | no | no |
+| publish | Recreates the exact validated tree and opens the pull request | no | App token |
+| verify | Waits for the pull request checks on the published commit | no | no |
 
-Install `id4s-sample-maintenance-automation` on this repository with contents write,
-pull requests write and metadata read permissions. Configure the repository (or
-an organization variable/secret explicitly available to this repository):
+A run ends without a pull request when every reference is current, or when an open
+pull request against `master` already changes an affected file. API, feed and
+advisory lookup failures stop the run; they are never treated as "nothing to do".
 
-- Actions variable `MAINTENANCE_APP_CLIENT_ID`: `Iv23lifsOgAF8deJrFXQ`.
-- Actions secret `MAINTENANCE_APP_PRIVATE_KEY`: the full PEM private-key contents,
-  including the BEGIN/END lines. Never commit or upload the PEM as a repository file.
+Release evidence is the official GitHub release, the NuGet catalog hash and the
+IdWeb commit recorded in every used package, which must agree. The planner may
+change only outdated IdWeb references, plus an existing reference that NuGet
+reports as too old for the update. Newer references are never downgraded. If the
+latest release cannot be restored, or adds or worsens an advisory, the next newest
+release that is still an upgrade is tried once. A release that restores but cannot
+be repaired fails the run instead.
 
-The pinned `actions/create-github-app-token` action requests only contents and
-pull-request write access, scoped to this repository, and revokes its installation
-token when the job finishes. The private key and token are not passed to the AI
-candidate job or included in its artifact. Missing credentials or an unavailable
-installation fail publication; there is no personal-token or `GITHUB_TOKEN`
-publication fallback. The publisher's `GITHUB_TOKEN` has contents read and Actions
-write permissions only, for checkout and explicit CI dispatch/observation.
+Agents have read-only file tools and return JSON. The script applies it, accepting
+only edits to existing `.cs` and `.cshtml` files of upgraded samples. Package and
+sample code runs in jobs or processes that have no token. These checks limit what
+can be published; they do not replace review of the pull request.
 
-Discovery checks all six cataloged package feeds and never downgrades. No newer
-references means no implementation or PR. As a conservative duplicate/conflict
-guard, any open PR targeting master that touches an affected project file skips
-the update, even if its title or target version differs. This is checked again
-before publication. The workflow serializes its own runs; a simultaneous external
-publisher can still race the final check. Feed/API failures stop, not no-op.
+Validation runs the offline harness suites, `Validate-Maintenance.ps1 -Build`, the
+solution build, the mocked functional tests and the advisory comparison against the
+exact base commit. Live sign-in, token caching, conditional access and downstream
+calls are not run. Lockfiles and direct `Microsoft.Identity.Client` references do not
+exist here; the updater stops with an error if one is added without support for it.
 
-The existing evidence fetcher prepares pristine original evidence before the
-implementer/planner runs. SDK source evidence stays in RUNNER_TEMP outside the
-sample checkout so the recursive sample solution glob cannot build SDK evidence.
-Workflow-candidate mode allows only modifications to
-existing C#, Markdown and project files inside outdated project directories.
-No new files, harness/configuration changes, commits or publication by the agent
-are accepted. Missing evidence, blocked planning or any failed check stops the
-workflow without a PR. These guards are not a sandbox against malicious sample
-code; only trusted master is an entry point and the AI job has no write token.
+One-time owner setup:
 
-The workflow reruns offline harness suites, original-manifest validation with all
-retained-project builds, and the solution build before exporting a candidate.
-The separate publication job checks for overlap and unchanged master, applies
-only that candidate, pushes it and opens the PR with the changes already present.
-It does not use the autonomy marker or start the legacy repair controller.
+1. Allow Copilot CLI requests billed to the organization. The AI jobs use the
+   job token with `copilot-requests: write`; no personal token is used.
+2. Create the environment `maintenance-publisher` and restrict its deployment
+   branches to `master`. Without this step GitHub creates it unprotected.
+3. Install the GitHub App `id4s-sample-maintenance-automation` on this repository
+   with contents and pull requests write access.
+4. In that environment, set the variable `MAINTENANCE_APP_CLIENT_ID`
+   (`Iv23lifsOgAF8deJrFXQ`) and the secret `MAINTENANCE_APP_PRIVATE_KEY`.
 
-The publisher retains explicit dispatch of `.NET` and `Maintenance validation`
-against the new branch and waits for each exact-head result, using `GITHUB_TOKEN`
-in a separate step rather than granting the App Actions permissions. App-authenticated
-publication can also trigger normal push/PR workflows; explicit dispatch is retained
-as an independent validation gate and may result in additional runs.
-It does not rerun or repair
-failures, approve anything, or merge. Live Azure tests remain a separate Azure
-Pipelines PR integration; verify that integration and protected-resource access
-for bot-created PRs independently. This workflow does not claim live tests ran.
-
+The test fork uses its own App, whose slug is in the environment variable
+`FORK_MAINTENANCE_APP_SLUG`. Upstream credentials are never used in a fork.
 ### Legacy cloud-agent review/repair controller
 
 After merge, a maintainer starts a sample-implementer cloud task in this repository
